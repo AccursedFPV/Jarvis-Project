@@ -14,7 +14,22 @@ import android.speech.RecognitionService
  * Jarvis is chosen in Settings; holding the power button then shows a session,
  * which opens the app already listening.
  */
-class AssistService : VoiceInteractionService()
+class AssistService : VoiceInteractionService() {
+    // Android keeps this service running while Jarvis is the assistant, so
+    // it is what notices the phone being unlocked.
+    private var relauncher: UnlockRelauncher? = null
+
+    override fun onReady() {
+        super.onReady()
+        relauncher = UnlockRelauncher(this).also { it.register() }
+    }
+
+    override fun onShutdown() {
+        relauncher?.unregister()
+        relauncher = null
+        super.onShutdown()
+    }
+}
 
 class AssistSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): VoiceInteractionSession = AssistSession(this)

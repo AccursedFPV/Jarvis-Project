@@ -110,6 +110,9 @@ class MainActivity : Activity() {
             // unlocked first. Showing over the lock screen is only so Android
             // will ask for the fingerprint; everything stays covered meanwhile.
             lockCover.visibility = View.VISIBLE
+            // Whatever happens to this screen during unlock, the assistant
+            // service brings Jarvis back once the phone is unlocked.
+            UnlockWatch.arm()
             setShowWhenLocked(true)
             setTurnScreenOn(true)
             getSystemService(KeyguardManager::class.java)?.requestDismissKeyguard(
@@ -458,6 +461,8 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- listening
 
     private fun startListening(justUnlocked: Boolean = false) {
+        // The unlock callback and the unlock signal can both arrive: one start is enough.
+        if (listening) return
         if (!justUnlocked && isLocked()) {
             lockCover.visibility = View.VISIBLE
             return
