@@ -111,6 +111,10 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             # reasons first and often misses it; a missed plan sends the turn
             # down a slower path (a memory lookup that took 13-63s on the VPS).
             "planner_timeout_sec": float(_setting("JARVIS_BRAIN_PLANNER_TIMEOUT", default="15") or 15),
+            # Upstream lets the tool router (and two small helper steps) wait
+            # 300s. A z.ai latency spike once held a turn 30s there. Past this
+            # limit the router falls back to choosing tools by keyword.
+            "llm_tools_timeout_sec": float(_setting("JARVIS_BRAIN_TOOLS_TIMEOUT", default="12") or 12),
         }
     )
     brave = _setting("BRAVE_SEARCH_API_KEY", "JARVIS_BRAVE_SEARCH_API_KEY")
