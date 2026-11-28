@@ -604,6 +604,8 @@ class Brain:
         self.last_exchange: Optional[tuple] = None
         # Lessons learned after a reply was already sent, shown on the next one.
         self.pending_lessons: list = []
+        # Background saves of conversations closed with New.
+        self.detached_saves: list = []
 
     def start(self) -> bool:
         model = _setting("JARVIS_BRAIN_MODEL", "JARVIS_MODEL")
@@ -800,19 +802,21 @@ class Brain:
         except Exception:
             traceback.print_exc(file=sys.stderr)
 
-    def write_diary(self, force: bool) -> None:
-        if self.memory is None or not self.memory.has_pending_chunks():
+    def write_diary(self, force: bool, memory: Any = None, db: Any = None) -> None:
+        memory = memory if memory is not None else self.memory
+        db = db if db is not None else self.db
+        if memory is None or not memory.has_pending_chunks():
             return
         import time as _time
 
         started = _time.monotonic()
         try:
-            assert self.diary_update is not None and self.db is not None
-            assert self.cfg is not None and self.memory is not None
+            assert self.diary_update is not None and db is not None
+            assert self.cfg is not None
             with contextlib.redirect_stdout(sys.stderr):
                 self.diary_update(
-                    db=self.db,
-                    dialogue_memory=self.memory,
+                    db=db,
+                    dialogue_memory=memory,
                     cfg=self.cfg,
                     source_app="stdin",
                     voice_debug=False,
@@ -831,21 +835,44 @@ class Brain:
         from jarvis.memory.conversation import DialogueMemory
 
         assert self.cfg is not None
-        # Save what was said before forgetting it; New used to drop it unsaved.
-        got = self.busy.acquire(timeout=120.0)
-        try:
-            self.write_diary(force=True)
-        finally:
-            if got:
-                self.busy.release()
+        # Start the fresh conversation at once, and save the old one in the
+        # background on its own database connection. Saving it first (diary
+        # plus graph, 10-30 s) used to hold up the next message after New.
+        old = self.memory
         self.memory = DialogueMemory(
             inactivity_timeout=self.cfg.dialogue_memory_timeout, max_interactions=20
         )
         emit("session", text="new")
+        if old is not None and old.has_pending_chunks():
+            saver = threading.Thread(target=self._save_detached, args=(old,), name="brain-new-save", daemon=True)
+            self.detached_saves.append(saver)
+            saver.start()
+
+    def _save_detached(self, memory: Any) -> None:
+        """Save a finished conversation without touching the live one."""
+        db = None
+        try:
+            from jarvis.memory.db import Database
+
+            assert self.cfg is not None
+            # SQLite (WAL) lets this connection write alongside the turn's own.
+            db = Database(self.cfg.db_path, self.cfg.sqlite_vss_path)
+            self.write_diary(force=True, memory=memory, db=db)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        finally:
+            try:
+                if db is not None:
+                    db.close()
+            except Exception:
+                pass
 
     def close(self) -> None:
         if self.cancel is not None:
             self.cancel.set()
+        # Let a save started by New finish before the process exits.
+        for saver in self.detached_saves:
+            saver.join(timeout=60.0)
         self.write_diary(force=True)
         try:
             if self.db is not None:

@@ -1,6 +1,6 @@
 # Jarvis â€” Project Handoff
 
-Updated 2026-11-28 at version **0.9.14** (live on the VPS, confirmed via `/health`). Facts marked *verified* come from the user's server output; the rest come from the code.
+Updated 2026-11-28 at version **0.9.15** (live on the VPS, confirmed via `/health`). Facts marked *verified* come from the user's server output; the rest come from the code.
 
 ## 1. Goal and actual state
 
@@ -21,7 +21,7 @@ Updated 2026-11-28 at version **0.9.14** (live on the VPS, confirmed via `/healt
 
 ## 3. Stack
 
-- **Python, standard library only** for the core (`urllib`, `http.server`, `subprocess`, `json`). No web framework, database server or JS build. `pyproject.toml` packages it as `jarvis-cli`; its version matches `jarvis/__init__.py` (**0.9.14**).
+- **Python, standard library only** for the core (`urllib`, `http.server`, `subprocess`, `json`). No web framework, database server or JS build. `pyproject.toml` packages it as `jarvis-cli`; its version matches `jarvis/__init__.py` (**0.9.15**).
 - **Extras:** `[stt]` = numpy + faster-whisper (server transcription); `[voice]` = SpeechRecognition; `[listen]` = numpy, sounddevice, openwakeword, faster-whisper. The VPS installs only `[stt]`.
 - **Models (API, not local):** OpenAI-compatible `https://api.z.ai/api/paas/v4`; primary `glm-5.3`, fallback `glm-4.7-flashx`, vision `glm-4.6v-flash`. Env: `JARVIS_MODEL`, `JARVIS_BASE_URL`, `JARVIS_API_KEY`/`ZAI_API_KEY`/`OPENAI_API_KEY`, `JARVIS_FALLBACK_*`. Local Ollama (`qwen3:8b` on `:11434/v1`) remains the desktop default.
 - **Search:** Exa API (`EXA_API_KEY`) first; else scraped DuckDuckGo HTML/lite and Bing, plus Wikipedia only for encyclopedic queries. No keyless engine is trusted from a datacenter IP.
@@ -41,7 +41,7 @@ The bridge (`brain/jarvis_brain.py`) patches upstream at startup. Defaults are t
 | `JARVIS_BRAIN_FAST_MODEL` | `JARVIS_MODEL` | Upstream's fast tier. `glm-4.7-flashx` was tested and was 2x slower |
 | `JARVIS_VOICE_DEBUG` | 1 | Upstream's debug log; memory, llm, web, mcp, tools, planning and timing lines reach the journal as `brain: ...` |
 
-Memory: the brain saves the conversation to the diary and knowledge graph after 5 quiet minutes, before **New**, and on shutdown (SIGTERM); the server waits up to 80 s for it. Lessons: a message that sounds like a correction is reviewed (in parallel with the reply) for a lasting rule, as is any turn where a tool failed; lessons go to `learnings.json`, are shown as `Learned: ...`, and are added to every prompt (relevant plus newest, max 8). `list_lessons` / `forget_lesson` let the user manage them by asking.
+Memory: the brain saves the conversation to the diary and knowledge graph after 5 quiet minutes, in the background when **New** is tapped, and on shutdown (SIGTERM); the server waits up to 80 s for it. Lessons: a message that sounds like a correction is reviewed (in parallel with the reply) for a lasting rule, as is any turn where a tool failed; lessons go to `learnings.json`, are shown as `Learned: ...`, and are added to every prompt (relevant plus newest, max 8). `list_lessons` / `forget_lesson` let the user manage them by asking.
 
 ## 4. Architecture
 
@@ -85,7 +85,7 @@ One turn: page POSTs `/chat` with `{message, chat, turn, files, stream:true}` â†
 | Exa search in upstream mode | Live; *verified* (current news with sources) |
 | Knowledge graph learning | Live; *verified* (facts stored and recalled across chats) |
 | Fixed home location, weather, local time | Live; *verified* |
-| Lessons from corrections and tool failures | 0.9.14 deployed; tested against a fake model, **phone test pending** |
+| Lessons from corrections and tool failures | Live; *verified* on the phone (learn, apply in a new chat, list, forget) |
 | Per-step timing in the journal | Live; typical turn 4-15 s (was ~40 s) |
 | `POST /voice` (Whisper on VPS) | Implemented; unused since the mic was parked |
 | Always-listening "Hey Jarvis" | Desktop-only (`--listen`); not on phone |
@@ -125,11 +125,10 @@ One turn: page POSTs `/chat` with `{message, chat, turn, files, stream:true}` â†
 
 ## 8. Next steps (ranked)
 
-1. Phone test of lessons: correct it ("no, give me distances in miles only"), check `Learned: ...`, check it applies in a new chat, then "what have you learned" and "forget the lesson about miles".
-2. Android app with a foreground service and "Hey Jarvis" wake word against the existing `/chat` + `/voice` API (upstream has none; its issue #17). Questions for the user come before any plan.
-3. Security, when the user wants it: SSH key-only login, rotate the server token.
-4. Test screen-off recovery on the phone.
-5. Apply the pending Ubuntu updates (41 shown at login) and reboot.
+1. Android app with a foreground service and "Hey Jarvis" wake word against the existing `/chat` + `/voice` API (upstream has none; its issue #17). Questions for the user come before any plan.
+2. Security, when the user wants it: SSH key-only login, rotate the server token.
+3. Test screen-off recovery on the phone.
+4. Apply the pending Ubuntu updates (41 shown at login) and reboot.
 
 ## 9. Open questions
 
