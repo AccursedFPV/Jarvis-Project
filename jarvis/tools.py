@@ -239,6 +239,17 @@ TOOLS: List[Dict[str, Any]] = [
         ["query"],
     ),
     _tool(
+        "list_lessons",
+        "List every lesson you have learned, newest last. Use when the user asks what you have learned.",
+        {},
+    ),
+    _tool(
+        "forget_lesson",
+        "Delete learned lessons that contain the given words. Use when the user says a lesson is wrong or asks you to forget it. Run list_lessons first if unsure of the wording.",
+        {"text": {"type": "string", "description": "Words that appear in the lesson(s) to delete."}},
+        ["text"],
+    ),
+    _tool(
         "update_plan",
         "Replace your task plan. Shown to you every turn, so you can see what is done and what is left.",
         {
@@ -1108,6 +1119,27 @@ class Toolbox:
         if not hits:
             return "No lesson yet matches %r." % query
         return "Lessons that may help:\n" + "\n".join("- " + hit for hit in hits)
+
+    def list_lessons(self, **_: Any) -> str:
+        if self.learnings is None:
+            return "ERROR: lesson storage is not available in this session."
+        lessons = self.learnings.texts()
+        if not lessons:
+            return "No lessons learned yet."
+        return "%d lesson(s):\n" % len(lessons) + "\n".join(
+            "%d. %s" % (i, text) for i, text in enumerate(lessons, start=1)
+        )
+
+    def forget_lesson(self, text: str = "", **_: Any) -> str:
+        if self.learnings is None:
+            return "ERROR: lesson storage is not available in this session."
+        needle = " ".join(str(text or "").split())
+        if len(needle) < 3:
+            return "ERROR: give a few words from the lesson to delete."
+        removed = self.learnings.remove(needle)
+        if not removed:
+            return "No lesson contains %r. Use list_lessons to see them." % needle
+        return "Forgot %d lesson(s) containing %r." % (removed, needle)
 
     # ------------------------------------------------------------------- plan
 

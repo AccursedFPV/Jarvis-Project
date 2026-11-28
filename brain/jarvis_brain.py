@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -318,10 +319,15 @@ def _install_timing() -> None:
         def timed_tool(*args: Any, **kwargs: Any) -> Any:
             name = kwargs.get("tool_name") or (args[2] if len(args) > 2 else "?")
             started = _time.monotonic()
+            result = None
             try:
-                return run_tool(*args, **kwargs)
+                result = run_tool(*args, **kwargs)
+                return result
             finally:
                 timing("tool %s %.1fs" % (name, _time.monotonic() - started))
+                if result is not None and getattr(result, "success", True) is False:
+                    why = getattr(result, "error_message", None) or getattr(result, "reply_text", None) or "failed"
+                    _TURN_FAILURES.append("%s: %s" % (name, " ".join(str(why).split())[:300]))
 
         timed_tool._timed = True  # type: ignore[attr-defined]
         registry.run_tool_with_retries = timed_tool
@@ -419,6 +425,134 @@ def _install_fixed_location() -> str:
     return "%s (%s)" % (shown, info.get("timezone", "no timezone"))
 
 
+# ---------------------------------------------------------------- reflection
+#
+# Lessons are short rules Jarvis learns from its own mistakes. They live in the
+# same learnings.json the built-in brain and the list_lessons / forget_lesson
+# tools use, so there is one set of lessons whichever brain is running.
+
+# Words that suggest the user is correcting Jarvis. Only a cheap filter: the
+# model then decides whether there is really a lesson (usually there is not).
+_CORRECTION = re.compile(
+    r"\b(no|nope|wrong|incorrect|not (what|right|true|correct)|that'?s not|that is not|"
+    r"i (said|told you|asked|meant)|you (didn'?t|did not|forgot|missed|keep|always|never|should)|"
+    r"why did you|why didn'?t you|stop|don'?t|do not|never|actually|instead|again)\b",
+    re.IGNORECASE,
+)
+
+_REFLECT_PROMPT = (
+    "You review a short exchange between a user and their AI assistant, Jarvis, "
+    "and decide whether Jarvis should learn a LESSON from it: a short rule about "
+    "how Jarvis should behave or work in future, learned from a mistake.\n\n"
+    "Write a lesson only when:\n"
+    "- the user corrected Jarvis, complained about what it did, or told it how "
+    "something should be done, or\n"
+    "- a tool failed in a way a different approach would avoid next time.\n\n"
+    "A lesson must be:\n"
+    "- an imperative rule addressed to Jarvis (e.g. 'Search the web before saying "
+    "you have no recent news', 'Give temperatures in Fahrenheit first'),\n"
+    "- general enough to apply in future conversations, not about this one only,\n"
+    "- under 200 characters,\n"
+    "- not a plain fact about the user (names, pets, likes are stored elsewhere).\n\n"
+    "Most exchanges teach nothing. If there is no clear lesson, answer null.\n\n"
+    'Respond with ONLY JSON: {"lesson": "..."} or {"lesson": null}'
+)
+
+# Tool failures seen during the current turn, filled by the timing wrapper.
+_TURN_FAILURES: list = []
+_CURRENT_QUERY = {"text": ""}
+
+
+def _learnings() -> Any:
+    """The app's Learnings store, loaded fresh so outside edits show up.
+
+    learning.py has no dependencies, but its package name clashes with
+    upstream's ``jarvis``, so it is loaded straight from its file.
+    """
+    import importlib.util
+
+    module = sys.modules.get("jarvis_app_learning")
+    if module is None:
+        source = Path(__file__).resolve().parent.parent / "jarvis" / "learning.py"
+        spec = importlib.util.spec_from_file_location("jarvis_app_learning", source)
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load %s" % source)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["jarvis_app_learning"] = module
+        spec.loader.exec_module(module)
+    return module.Learnings(_home() / "learnings.json")
+
+
+def _lessons_block(query: str) -> str:
+    """Lessons for the system prompt: the most relevant plus the newest."""
+    try:
+        store = _learnings()
+    except Exception as exc:
+        sys.stderr.write("lessons unavailable: %s: %s\n" % (type(exc).__name__, exc))
+        return ""
+    picked: list = []
+    for text in store.relevant(query, limit=5) + store.texts()[-5:]:
+        if text not in picked:
+            picked.append(text)
+    if not picked:
+        return ""
+    return "Lessons you learned from past mistakes (follow them when they apply):\n" + "\n".join(
+        "- " + text for text in picked[:8]
+    )
+
+
+def _install_lessons() -> None:
+    """Add learned lessons to the context line upstream puts in every prompt."""
+    from jarvis.reply import engine as reply_engine
+
+    original = reply_engine._live_time_location_string
+    if getattr(original, "_lessons", False):
+        return
+
+    def with_lessons(cfg: Any) -> str:
+        base = original(cfg)
+        block = _lessons_block(_CURRENT_QUERY["text"])
+        return (base + "\n\n" + block) if (base and block) else (base or block)
+
+    with_lessons._lessons = True  # type: ignore[attr-defined]
+    reply_engine._live_time_location_string = with_lessons
+
+
+def _reflect(cfg: Any, exchange: str) -> Optional[str]:
+    """Ask the model whether this exchange teaches a lesson; store and return it."""
+    import time as _time
+
+    from jarvis.llm.factory import get_llm_backend
+
+    started = _time.monotonic()
+    raw = get_llm_backend(cfg).direct(
+        cfg.llm_chat_model,
+        _REFLECT_PROMPT,
+        exchange,
+        timeout_sec=25.0,
+        thinking=False,
+        temperature=0.0,
+        max_tokens=2048,
+    )
+    timing("reflect %.1fs" % (_time.monotonic() - started))
+    match = re.search(r"\{.*\}", raw or "", re.DOTALL)
+    if not match:
+        return None
+    try:
+        lesson = json.loads(match.group()).get("lesson")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(lesson, str):
+        return None
+    lesson = " ".join(lesson.split())[:240]
+    if len(lesson) < 8:
+        return None
+    if not _learnings().add(lesson):
+        return None  # already known
+    sys.stderr.write("[  memory  ] lesson learned: %s\n" % lesson)
+    return lesson
+
+
 # Upstream caps each helper step at 1024 tokens, sized for local models that
 # do not reason. GLM-5.3 always reasons first, and a reply cut off at the cap
 # is thrown away ("EMPTY" in the timing log), which sends upstream down a
@@ -466,6 +600,10 @@ class Brain:
         self.diary_update: Optional[Any] = None
         self.busy = threading.Lock()
         self.cancel: Optional[threading.Event] = None
+        # The last question and answer, for spotting corrections to them.
+        self.last_exchange: Optional[tuple] = None
+        # Lessons learned after a reply was already sent, shown on the next one.
+        self.pending_lessons: list = []
 
     def start(self) -> bool:
         model = _setting("JARVIS_BRAIN_MODEL", "JARVIS_MODEL")
@@ -500,6 +638,10 @@ class Brain:
         except Exception as exc:
             self.location = "error: %s" % type(exc).__name__
             sys.stderr.write("location not installed: %s: %s\n" % (type(exc).__name__, exc))
+        try:
+            _install_lessons()
+        except Exception as exc:
+            sys.stderr.write("lessons not installed: %s: %s\n" % (type(exc).__name__, exc))
         try:
             _raise_token_budgets()
         except Exception as exc:
@@ -569,6 +711,18 @@ class Brain:
         try:
             assert self.engine is not None and self.cfg is not None
             assert self.db is not None and self.memory is not None
+            _CURRENT_QUERY["text"] = text
+            del _TURN_FAILURES[:]
+            # A message that sounds like a correction is reviewed for a lesson
+            # while the reply is being written, so it costs almost no time.
+            corrected: Dict[str, Any] = {}
+            reviewer: Optional[threading.Thread] = None
+            if self.last_exchange and _CORRECTION.search(text):
+                exchange = "Previous exchange:\nUser: %s\nJarvis: %s\n\nUser's newest message: %s" % (
+                    self.last_exchange[0][:1500], self.last_exchange[1][:1500], text[:1500])
+                reviewer = threading.Thread(
+                    target=self._review, args=(exchange, corrected), name="brain-reflect", daemon=True)
+                reviewer.start()
             engine_start = _time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):
                 reply = self.engine(
@@ -584,8 +738,28 @@ class Brain:
             if cancel.is_set():
                 emit("reply", text="", cancelled=True)
                 return
-            emit("reply", text=str(reply or ""))
+            answer = str(reply or "")
+            notes = list(self.pending_lessons)
+            self.pending_lessons = []
+            if reviewer is not None:
+                reviewer.join(timeout=20.0)
+                if corrected.get("lesson"):
+                    notes.append(corrected["lesson"])
+            shown = answer
+            if notes:
+                shown = answer + "\n\n" + "\n".join("Learned: " + note for note in notes)
+            emit("reply", text=shown)
             timing("turn reply after %.1fs (engine %.1fs)" % (_time.monotonic() - turn_start, _time.monotonic() - engine_start))
+            self.last_exchange = (text, answer)
+            # A tool failed: review the turn now, after the reply is on screen,
+            # and mention any lesson with the next reply.
+            if _TURN_FAILURES and not corrected.get("lesson"):
+                exchange = "User: %s\nJarvis: %s\n\nTool failures this turn:\n%s" % (
+                    text[:1500], answer[:1500], "\n".join("- " + f for f in _TURN_FAILURES[:5]))
+                found: Dict[str, Any] = {}
+                self._review(exchange, found)
+                if found.get("lesson"):
+                    self.pending_lessons.append(found["lesson"])
         except Exception as exc:  # a broken turn must not kill the bridge
             traceback.print_exc(file=sys.stderr)
             emit("error", text="%s: %s" % (type(exc).__name__, exc))
@@ -593,6 +767,12 @@ class Brain:
             if self.cancel is cancel:
                 self.cancel = None
             self.busy.release()
+
+    def _review(self, exchange: str, out: Dict[str, Any]) -> None:
+        try:
+            out["lesson"] = _reflect(self.cfg, exchange)
+        except Exception as exc:
+            sys.stderr.write("reflection failed: %s: %s\n" % (type(exc).__name__, exc))
 
     def _idle_saver(self) -> None:
         """Save a conversation once it has gone quiet, not only on the next turn.

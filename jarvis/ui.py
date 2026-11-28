@@ -110,6 +110,8 @@ def _tool_detail(name: str, args: Dict[str, Any]) -> str:
         return str(args.get("text", "?"))
     if name == "recall":
         return str(args.get("query", "?"))
+    if name == "forget_lesson":
+        return str(args.get("text", "?"))
     if name == "update_plan":
         return "%d step(s)" % len(args.get("steps") or [])
     if name == "complete_step":
