@@ -201,14 +201,24 @@ class Brain:
 
     def ask(self, text: str) -> None:
         """Answer one question on a worker thread so cancel can arrive."""
-        if not self.busy.acquire(blocking=False):
-            emit("busy")
-            return
         cancel = threading.Event()
         self.cancel = cancel
         threading.Thread(target=self._answer, args=(text, cancel), name="brain-query", daemon=True).start()
 
     def _answer(self, text: str, cancel: threading.Event) -> None:
+        # The previous turn holds the lock until its diary write is done, which
+        # can take a while after its reply is already on screen. Wait for it
+        # here instead of bouncing the new message with "busy". Only one turn
+        # ever runs at a time, so the shared SQLite handle is never used twice.
+        waited = 0.0
+        while not self.busy.acquire(timeout=0.5):
+            waited += 0.5
+            if cancel.is_set():
+                emit("reply", text="", cancelled=True)
+                return
+            if waited >= 120.0:
+                emit("busy")
+                return
         try:
             assert self.engine is not None and self.cfg is not None
             assert self.db is not None and self.memory is not None
