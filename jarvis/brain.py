@@ -259,7 +259,7 @@ class UpstreamBrain:
             "you can see:]\n%s" % (label, description))
 
     def _ask_vision(self, vision: str, words: str, pictures: List[Any]) -> Any:
-        """One plain request to the vision model. Returns (description, problem)."""
+        """Ask the vision model(s) to describe the pictures. Returns (description, problem)."""
         import json as _json
         import urllib.error
         import urllib.request
@@ -291,33 +291,43 @@ class UpstreamBrain:
                 {"role": "user", "content": [{"type": "text", "text": words or "(no message)"}] + pictures},
             ],
         }
-        problem = "no answer"
-        for attempt in range(2):
-            request = urllib.request.Request(
-                url,
-                data=_json.dumps(payload).encode("utf-8"),
-                method="POST",
-                headers={"Content-Type": "application/json", "Authorization": "Bearer " + (api_key() or "local")},
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=60) as response:
-                    data = _json.loads(response.read().decode("utf-8", "replace"))
-                message = ((data.get("choices") or [{}])[0].get("message") or {})
-                text = str(message.get("content") or "").strip()
-                if text:
-                    return text, ""
-                problem = "the vision model returned an empty answer"
-                break
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", "replace")[:300]
-                if attempt == 0 and exc.code == 400 and "thinking" in detail.lower():
-                    payload.pop("thinking", None)  # this model does not take the switch
-                    continue
-                problem = "HTTP %d from %s: %s" % (exc.code, vision, " ".join(detail.split())[:200])
-                break
-            except Exception as exc:
-                problem = "%s talking to %s: %s" % (type(exc).__name__, vision, str(exc)[:150])
-                break
+        # z.ai's free vision model is often "overloaded" (HTTP 429, code 1305).
+        # Then try its paid ones: a photo costs a fraction of a cent there.
+        fallbacks = os.environ.get("JARVIS_VISION_FALLBACKS", "glm-4.6v-flashx,glm-4.6v")
+        models = [vision] + [m.strip() for m in fallbacks.split(",") if m.strip() and m.strip() != vision]
+        problems: List[str] = []
+        for name in models:
+            payload["model"] = name
+            payload["thinking"] = {"type": "disabled"}
+            for attempt in range(2):
+                request = urllib.request.Request(
+                    url,
+                    data=_json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Authorization": "Bearer " + (api_key() or "local")},
+                )
+                try:
+                    with urllib.request.urlopen(request, timeout=60) as response:
+                        data = _json.loads(response.read().decode("utf-8", "replace"))
+                    message = ((data.get("choices") or [{}])[0].get("message") or {})
+                    text = str(message.get("content") or "").strip()
+                    if text:
+                        if problems:
+                            sys.stderr.write("picture described by %s after: %s\n" % (name, " | ".join(problems)))
+                        return text, ""
+                    problems.append("%s: empty answer" % name)
+                    break
+                except urllib.error.HTTPError as exc:
+                    detail = exc.read().decode("utf-8", "replace")[:300]
+                    if attempt == 0 and exc.code == 400 and "thinking" in detail.lower():
+                        payload.pop("thinking", None)  # this model does not take the switch
+                        continue
+                    problems.append("%s: HTTP %d %s" % (name, exc.code, " ".join(detail.split())[:120]))
+                    break
+                except Exception as exc:
+                    problems.append("%s: %s %s" % (name, type(exc).__name__, str(exc)[:100]))
+                    break
+        problem = " | ".join(problems) or "no answer"
         sys.stderr.write("picture description failed: %s\n" % problem)
         return "", problem
 
