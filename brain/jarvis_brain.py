@@ -106,6 +106,10 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             # Seconds of quiet before a conversation is written to the diary
             # and the knowledge graph. Only saving depends on it.
             "dialogue_memory_timeout": 300.0,
+            # Upstream gives the planner 3s, sized for a local model. GLM-5.3
+            # reasons first and often misses it; a missed plan sends the turn
+            # down a slower path (a memory lookup that took 13-63s on the VPS).
+            "planner_timeout_sec": float(_setting("JARVIS_BRAIN_PLANNER_TIMEOUT", default="15") or 15),
         }
     )
     brave = _setting("BRAVE_SEARCH_API_KEY", "JARVIS_BRAVE_SEARCH_API_KEY")

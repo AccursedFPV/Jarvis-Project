@@ -7,13 +7,14 @@ Run on the VPS as root from the repo checkout:
 
 What it does, with nothing to paste in between:
   1. runs deploy/vps-install-upstream.sh quietly (log in /tmp/jarvis-deploy.log)
-  2. round A: the current setup, three questions in a fresh chat
-  3. round B: the same with JARVIS_BRAIN_FAST_MODEL=glm-4.7-flashx
-  4. keeps B only if it is at least 20% faster and answered every question,
-     otherwise puts /etc/jarvis.env back exactly as it was
-  5. deletes its test chats and prints one summary to paste back
+  2. asks three questions in a fresh chat and prints each reply with the
+     time every step took
+  3. deletes its test chat and prints one summary to paste back
 
-Pass --no-deploy to skip step 1, or --fast-model NAME to try another model.
+Pass --no-deploy to skip step 1. Pass --compare MODEL to also run the same
+questions with JARVIS_BRAIN_FAST_MODEL=MODEL; that setting is kept only if it
+is at least 20% faster and answered everything, otherwise /etc/jarvis.env is
+put back exactly as it was.
 It never prints the server token or API keys.
 """
 
@@ -157,7 +158,7 @@ def run_round(label: str, token: str) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-deploy", action="store_true")
-    parser.add_argument("--fast-model", default="glm-4.7-flashx")
+    parser.add_argument("--compare", default="", metavar="MODEL")
     args = parser.parse_args()
     if not ENV_FILE.is_file():
         sys.exit("run this on the VPS as root (%s not readable)" % ENV_FILE)
@@ -183,6 +184,9 @@ def main() -> int:
     print("== version %s, model %s, brain %s" % (health.get("version"), health.get("model"), health.get("brain")))
 
     a = run_round("A: fast model = %s (current)" % current_fast, token)
+    if not args.compare:
+        return 0
+    args.fast_model = args.compare
     if current_fast == args.fast_model:
         print("\nfast model is already %s, nothing to compare" % args.fast_model)
         return 0
