@@ -52,6 +52,7 @@ class UpstreamBrain:
         self._model = ""
         self._endpoint = ""
         self._tools = 0
+        self._search = ""
 
     # ------------------------------------------------------------------ describe
 
@@ -62,7 +63,7 @@ class UpstreamBrain:
             "model": self._model or os.environ.get("JARVIS_MODEL", ""),
             "endpoint": self._endpoint or os.environ.get("JARVIS_BASE_URL", ""),
             "thinking": "vendor default",
-            "search": "upstream (brave key or Wikipedia)",
+            "search": self._search or "upstream (not started yet)",
             # Tools from brain/jarvis_tools_mcp.py: run_command, read_file, ...
             "tools": self._tools,
         }
@@ -145,6 +146,7 @@ class UpstreamBrain:
             if event.get("event") == "ready":
                 self._model = str(event.get("model") or "")
                 self._endpoint = str(event.get("endpoint") or "")
+                self._search = str(event.get("search") or "")
                 try:
                     self._tools = int(event.get("tools") or 0)
                 except (TypeError, ValueError):
