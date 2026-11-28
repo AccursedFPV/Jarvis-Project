@@ -127,10 +127,8 @@ class MainActivity : Activity() {
             textSize = 13f
             setPadding(dp(10), 0, 0, 0)
         }
-        val spacer = View(this)
         bar.addView(title)
         bar.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        bar.addView(spacer)
         bar.addView(smallButton("New") { newChat() })
         bar.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         bar.addView(smallButton("Settings") { showSettings(firstRun = false) })

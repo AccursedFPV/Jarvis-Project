@@ -29,10 +29,10 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      - name: Build the APK
+      - name: Test the layout and build the APK
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-        run: gradle -p android --no-daemon assembleRelease
+        run: gradle -p android --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Name it
         run: cp android/app/build/outputs/apk/release/app-release.apk jarvis.apk
