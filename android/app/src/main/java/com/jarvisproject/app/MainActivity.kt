@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         setContentView(buildLayout())
         tts = TextToSpeech(this) { code ->
             ttsReady = code == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.language = Locale.UK
+            if (ttsReady) applyVoice()
         }
         if (server().isBlank() || token().isBlank()) {
             showSettings(firstRun = true)
@@ -310,6 +310,11 @@ class MainActivity : Activity() {
         box.addView(help)
         box.addView(address)
         box.addView(secret)
+        box.addView(Button(this).apply {
+            text = "Voice: ${voiceLabel(tts?.voice)}"
+            isAllCaps = false
+            setOnClickListener { showVoicePicker() }
+        })
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (firstRun) "Connect to your Jarvis" else "Settings")
             .setView(box)
@@ -334,6 +339,69 @@ class MainActivity : Activity() {
     }
 
     private fun client() = JarvisClient(server(), token())
+
+    // ------------------------------------------------------------------- voice
+    // The phone's own voices, until the ElevenLabs voice is added on the server.
+
+    /** English voices, British first, then the rest; installed ones before online-only. */
+    private fun englishVoices(): List<android.speech.tts.Voice> {
+        val all = runCatching { tts?.voices?.toList() }.getOrNull().orEmpty()
+        return all.filter { it.locale.language == "en" }
+            .sortedWith(compareBy(
+                { if (it.locale.country == "GB") 0 else 1 },
+                { it.locale.country },
+                { if (it.isNetworkConnectionRequired) 1 else 0 },
+                { it.name },
+            ))
+    }
+
+    private fun voiceLabel(voice: android.speech.tts.Voice?): String {
+        if (voice == null) return "phone default"
+        // Google names look like en-gb-x-rjs-local: keep the short id.
+        val id = voice.name.split("-").getOrNull(3) ?: voice.name
+        val where = if (voice.isNetworkConnectionRequired) "online" else "offline"
+        return "${voice.locale.displayCountry} $id ($where)"
+    }
+
+    private fun applyVoice() {
+        val engine = tts ?: return
+        val saved = prefs.getString("voice", null)
+        val voices = englishVoices()
+        val chosen = voices.firstOrNull { it.name == saved }
+            // First run: try a British male voice. These ids are my best guess at
+            // Google's male British voices; the picker in Settings is the real fix.
+            ?: voices.firstOrNull { it.locale.country == "GB" && !it.isNetworkConnectionRequired && (it.name.contains("rjs") || it.name.contains("gbd")) }
+        if (chosen != null) engine.voice = chosen else engine.language = Locale.UK
+    }
+
+    private fun showVoicePicker() {
+        val engine = tts
+        val voices = englishVoices()
+        if (engine == null || !ttsReady || voices.isEmpty()) {
+            Toast.makeText(this, "No voices available yet. Try again in a moment.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val before = engine.voice
+        var picked = voices.indexOfFirst { it.name == before?.name }
+        AlertDialog.Builder(this)
+            .setTitle("Pick a voice (tap to hear it)")
+            .setSingleChoiceItems(voices.map { voiceLabel(it) }.toTypedArray(), picked) { _, which ->
+                picked = which
+                engine.voice = voices[which]
+                engine.speak("Good evening. Jarvis, at your service.", TextToSpeech.QUEUE_FLUSH, null, "voice-sample")
+            }
+            .setPositiveButton("Use this") { _, _ ->
+                if (picked >= 0) {
+                    prefs.edit().putString("voice", voices[picked].name).apply()
+                    addMeta("Voice: ${voiceLabel(voices[picked])}")
+                }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                engine.stop()
+                if (before != null) engine.voice = before
+            }
+            .show()
+    }
 
     private fun testConnection() {
         setStatus("checking...")
