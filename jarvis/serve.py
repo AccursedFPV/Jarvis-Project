@@ -1184,15 +1184,23 @@ class Handler(BaseHTTPRequestHandler):
         return bool(supplied) and bool(expected) and hmac.compare_digest(supplied, expected)
 
     def _body(self) -> bytes:
+        # Read once and keep it: the connection is kept alive (HTTP/1.1), and a
+        # body left unread is taken as the start of the next request on it,
+        # which then fails as "501 Unsupported method".
+        cached = getattr(self, "_raw_body", None)
+        if cached is not None:
+            return cached
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY:
+            # Cannot be read safely: answer, then close instead of reusing.
+            self.close_connection = True
+            self._raw_body = b""
             return b""
-        if length <= 0:
-            return b""
-        if length > MAX_BODY:
-            return b""
-        return self.rfile.read(length)
+        self._raw_body = self.rfile.read(length) if length else b""
+        return self._raw_body
 
     # --------------------------------------------------------------------- GET
 
@@ -1274,11 +1282,15 @@ class Handler(BaseHTTPRequestHandler):
     # -------------------------------------------------------------------- POST
 
     def do_POST(self) -> None:
+        self._raw_body = None
         parts = urlsplit(self.path)
         query = parse_qs(parts.query)
         if not self._authorised(query):
+            self.close_connection = True  # its body is never read
             self._json(401, {"error": "unauthorised - send Authorization: Bearer <token>"})
             return
+        # Take the body off the connection now, whether this path uses it or not.
+        self._body()
 
         if parts.path == "/speak":
             # The reply read out by the server's voice, as a WAV file.
@@ -1464,11 +1476,14 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------ DELETE
 
     def do_DELETE(self) -> None:
+        self._raw_body = None
         parts = urlsplit(self.path)
         query = parse_qs(parts.query)
         if not self._authorised(query):
+            self.close_connection = True
             self._json(401, {"error": "unauthorised - send Authorization: Bearer <token>"})
             return
+        self._body()
         if parts.path.startswith("/chats/"):
             if self.server.chats.delete(parts.path.split("/", 2)[2]):
                 self._json(200, {"deleted": True})
