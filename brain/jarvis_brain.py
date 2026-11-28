@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import signal
 import sys
 import threading
 import traceback
@@ -100,7 +101,9 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             # A cheap endpoint will not answer /embeddings; fail that fast
             # instead of holding a turn open for a timeout.
             "llm_embedding_timeout_sec": 3.0,
-            "dialogue_memory_timeout": 900.0,
+            # Seconds of quiet before a conversation is written to the diary
+            # and the knowledge graph. Only saving depends on it.
+            "dialogue_memory_timeout": 300.0,
         }
     )
     brave = _setting("BRAVE_SEARCH_API_KEY", "JARVIS_BRAVE_SEARCH_API_KEY")
@@ -297,6 +300,7 @@ class Brain:
         )
         self.engine = run_reply_engine
         self.diary_update = update_diary_from_dialogue_memory
+        threading.Thread(target=self._idle_saver, name="brain-idle-save", daemon=True).start()
         emit(
             "ready",
             model=self.cfg.llm_chat_model,
@@ -354,6 +358,22 @@ class Brain:
                 self.cancel = None
             self.busy.release()
 
+    def _idle_saver(self) -> None:
+        """Save a conversation once it has gone quiet, not only on the next turn.
+
+        Upstream checks for a due diary write only at the end of a turn, right
+        after that turn reset the idle clock, so a chat that simply stopped was
+        never saved until the next message, and a restart in between lost it.
+        """
+        while True:
+            threading.Event().wait(30.0)
+            if not self.busy.acquire(blocking=False):
+                continue
+            try:
+                self._maybe_write_diary()
+            finally:
+                self.busy.release()
+
     def _maybe_write_diary(self) -> None:
         """Save what was said to long-term memory when upstream thinks it is due."""
         try:
@@ -365,6 +385,8 @@ class Brain:
             traceback.print_exc(file=sys.stderr)
 
     def write_diary(self, force: bool) -> None:
+        if self.memory is None or not self.memory.has_pending_chunks():
+            return
         try:
             assert self.diary_update is not None and self.db is not None
             assert self.cfg is not None and self.memory is not None
@@ -388,6 +410,13 @@ class Brain:
         from jarvis.memory.conversation import DialogueMemory
 
         assert self.cfg is not None
+        # Save what was said before forgetting it; New used to drop it unsaved.
+        got = self.busy.acquire(timeout=120.0)
+        try:
+            self.write_diary(force=True)
+        finally:
+            if got:
+                self.busy.release()
         self.memory = DialogueMemory(
             inactivity_timeout=self.cfg.dialogue_memory_timeout, max_interactions=20
         )
@@ -404,7 +433,14 @@ class Brain:
             traceback.print_exc(file=sys.stderr)
 
 
+def _stop(_signum: int, _frame: Any) -> None:
+    # systemd stops the whole service group with SIGTERM. Turn it into a normal
+    # exit so main()'s finally block saves the conversation first.
+    raise KeyboardInterrupt
+
+
 def main() -> int:
+    signal.signal(signal.SIGTERM, _stop)
     brain = Brain()
     if not brain.start():
         return 1

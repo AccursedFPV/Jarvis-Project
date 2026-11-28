@@ -31,6 +31,10 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+# Upstream debug categories worth keeping in the service log.
+_LOGGED_DEBUG = {"memory", "llm", "web", "mcp", "tools", "planning"}
+
+
 class UpstreamBrain:
     """One upstream reply engine process, one question at a time."""
 
@@ -97,6 +101,9 @@ class UpstreamBrain:
         env = dict(os.environ)
         env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         env["PYTHONUNBUFFERED"] = "1"
+        # Upstream reports memory, model and search failures only through its
+        # debug log. Turn it on; _read_stderr keeps just those categories.
+        env.setdefault("JARVIS_VOICE_DEBUG", "1")
         # Upstream reads its own config file; keep it in our state folder.
         env.setdefault("JARVIS_HOME", str(Path(os.environ.get("JARVIS_HOME", "") or Path.home() / ".jarvis")))
         return env
@@ -183,7 +190,12 @@ class UpstreamBrain:
                 self._stderr.append(line)
                 del self._stderr[:-60]
                 # Pass it on to the service log too: upstream reports memory
-                # and tool failures only here, and they used to vanish.
+                # and tool failures only here, and they used to vanish. Of its
+                # debug lines ("[ category ] ...") keep the useful categories.
+                if line.startswith("[") and "]" in line[:14]:
+                    category = line[1:line.index("]")].strip()
+                    if category not in _LOGGED_DEBUG:
+                        continue
                 try:
                     sys.stderr.write("brain: %s\n" % line)
                     sys.stderr.flush()
@@ -300,7 +312,8 @@ class UpstreamBrain:
         try:
             if proc.stdin is not None:
                 proc.stdin.close()
-            proc.wait(timeout=20)
+            # Long enough for the brain to write the diary and knowledge graph.
+            proc.wait(timeout=80)
         except Exception:
             try:
                 proc.terminate()
