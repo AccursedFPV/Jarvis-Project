@@ -3,6 +3,7 @@ package com.jarvisproject.app
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +17,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.InputType
 import android.text.util.Linkify
 import android.view.Gravity
@@ -50,6 +52,9 @@ class MainActivity : Activity() {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var busy = false
+    // Opened by the power button: keep the conversation going by voice,
+    // listening again after each spoken reply until nothing is said.
+    private var handsFree = false
 
     private val bg = Color.parseColor("#0B0F17")
     private val panel = Color.parseColor("#121826")
@@ -65,12 +70,50 @@ class MainActivity : Activity() {
         setContentView(buildLayout())
         tts = TextToSpeech(this) { code ->
             ttsReady = code == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.language = Locale.UK
+            if (ttsReady) {
+                tts?.language = Locale.UK
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onError(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        ui.post { if (handsFree && !busy && !listening && !isFinishing) startListening() }
+                    }
+                })
+            }
         }
         if (server().isBlank() || token().isBlank()) {
             showSettings(firstRun = true)
         } else {
             addMeta("Ask me anything.")
+            handleLaunch(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunch(intent)
+    }
+
+    /** Opened from the power button: listen straight away (after unlock if locked). */
+    private fun handleLaunch(launch: Intent?) {
+        if (launch?.getBooleanExtra(EXTRA_LISTEN, false) != true) return
+        launch.removeExtra(EXTRA_LISTEN)
+        if (server().isBlank() || token().isBlank()) return
+        handsFree = true
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (keyguard != null && keyguard.isKeyguardLocked) {
+            // Jarvis can run commands on the server, so a locked phone must be
+            // unlocked first: show over the lock screen and ask for it.
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                override fun onDismissSucceeded() { startListening() }
+                override fun onDismissCancelled() { handsFree = false; setStatus("locked") }
+                override fun onDismissError() { handsFree = false; setStatus("locked") }
+            })
+        } else {
+            startListening()
         }
     }
 
@@ -371,7 +414,10 @@ class MainActivity : Activity() {
             return
         }
         tts?.stop()
-        val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        // Name Google's recognizer outright: once Jarvis is the assistant, the
+        // phone's default recognizer is our pass-through one.
+        val rec = recognizer ?: (Recognizers.pick(this)?.let { SpeechRecognizer.createSpeechRecognizer(this, it) }
+            ?: SpeechRecognizer.createSpeechRecognizer(this)).also { recognizer = it }
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) { setStatus("listening...") }
             override fun onBeginningOfSpeech() {}
@@ -386,10 +432,12 @@ class MainActivity : Activity() {
             override fun onResults(results: Bundle?) {
                 setListening(false)
                 val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (words.isNullOrBlank()) setStatus("ready") else ask(words)
+                if (words.isNullOrBlank()) { handsFree = false; setStatus("ready") } else ask(words)
             }
             override fun onError(error: Int) {
                 setListening(false)
+                // Silence after a reply ends the hands-free conversation.
+                handsFree = false
                 setStatus(
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "didn't catch that"
@@ -410,6 +458,7 @@ class MainActivity : Activity() {
     }
 
     private fun stopListening() {
+        handsFree = false
         recognizer?.stopListening()
         setListening(false)
     }
@@ -430,5 +479,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 7
+        const val EXTRA_LISTEN = "com.jarvisproject.app.LISTEN"
     }
 }
