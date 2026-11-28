@@ -243,42 +243,83 @@ class UpstreamBrain:
         pictures = [p for p in parts if isinstance(p, dict) and p.get("type") == "image_url"]
         if not pictures:
             return words
-        from .config import api_key, llm_timeout, resolve_base_url
-        from .llm import LLM
-
         vision = str(model or getattr(self.config, "vision_model", "") or "").strip()
-        try:
-            llm = LLM(api_key=api_key() or "local", base_url=resolve_base_url(self.config),
-                      model=vision, timeout=llm_timeout())
-            reply = llm.chat(
-                [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Describe the attached picture(s) for an assistant that cannot see them. "
-                            "Be specific and factual: objects, people (no guesses about identity), "
-                            "any text exactly as written, numbers, screens, error messages, labels. "
-                            "If the user's message asks something about the picture, include what is "
-                            "needed to answer it. No preamble."
-                        ),
-                    },
-                    {"role": "user", "content": [{"type": "text", "text": words or "(no message)"}] + pictures},
-                ],
-                temperature=0.2,
-                model=vision,
-            )
-            description = (reply.content or "").strip()
-        except Exception as exc:
-            description = ""
-            sys.stderr.write("picture description failed: %s: %s\n" % (type(exc).__name__, exc))
+        started = time.monotonic()
+        description, problem = self._ask_vision(vision, words, pictures)
+        sys.stderr.write("[  timing  ] picture description %.1fs (%s)\n" % (
+            time.monotonic() - started, "ok" if description else problem))
         count = len(pictures)
         label = "a picture" if count == 1 else "%d pictures" % count
         if not description:
             return (words + "\n\n" if words else "") + (
-                "[The user attached %s, but it could not be looked at just now. Say so.]" % label)
+                "[The user attached %s, but the vision model could not look at it (%s). "
+                "Say so, and give that reason.]" % (label, problem))
         return (words + "\n\n" if words else "") + (
             "[The user attached %s. A vision model described it as follows; treat this as what "
             "you can see:]\n%s" % (label, description))
+
+    def _ask_vision(self, vision: str, words: str, pictures: List[Any]) -> Any:
+        """One plain request to the vision model. Returns (description, problem)."""
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        from .config import api_key, resolve_base_url
+
+        if not vision:
+            return "", "no vision model is set (JARVIS_VISION_MODEL)"
+        url = resolve_base_url(self.config).rstrip("/") + "/chat/completions"
+        payload: Dict[str, Any] = {
+            "model": vision,
+            "stream": False,
+            "temperature": 0.2,
+            "max_tokens": 1500,
+            # A description needs no chain of thought, and with it a picture
+            # can take over a minute.
+            "thinking": {"type": "disabled"},
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Describe the attached picture(s) for an assistant that cannot see them. "
+                        "Be specific and factual: objects, people (no guesses about identity), "
+                        "any text exactly as written, numbers, screens, error messages, labels. "
+                        "If the user's message asks something about the picture, include what is "
+                        "needed to answer it. No preamble."
+                    ),
+                },
+                {"role": "user", "content": [{"type": "text", "text": words or "(no message)"}] + pictures},
+            ],
+        }
+        problem = "no answer"
+        for attempt in range(2):
+            request = urllib.request.Request(
+                url,
+                data=_json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Authorization": "Bearer " + (api_key() or "local")},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    data = _json.loads(response.read().decode("utf-8", "replace"))
+                message = ((data.get("choices") or [{}])[0].get("message") or {})
+                text = str(message.get("content") or "").strip()
+                if text:
+                    return text, ""
+                problem = "the vision model returned an empty answer"
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")[:300]
+                if attempt == 0 and exc.code == 400 and "thinking" in detail.lower():
+                    payload.pop("thinking", None)  # this model does not take the switch
+                    continue
+                problem = "HTTP %d from %s: %s" % (exc.code, vision, " ".join(detail.split())[:200])
+                break
+            except Exception as exc:
+                problem = "%s talking to %s: %s" % (type(exc).__name__, vision, str(exc)[:150])
+                break
+        sys.stderr.write("picture description failed: %s\n" % problem)
+        return "", problem
 
     def chat(
         self,
