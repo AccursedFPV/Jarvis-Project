@@ -18,6 +18,7 @@
     <!-- The server is reached over Tailscale, usually as plain http://100.x:8787;
          the tunnel itself is encrypted. -->
     <application
+        android:name=".JarvisApp"
         android:label="Jarvis"
         android:icon="@drawable/ic_jarvis"
         android:roundIcon="@drawable/ic_jarvis"

@@ -41,13 +41,13 @@ class AssistSession(context: Context) : VoiceInteractionSession(context) {
             // the server. Open it as soon as the owner unlocks instead.
             UnlockWatch.arm()
         } else {
-            val intent = Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-            try {
-                startAssistantActivity(intent)
-            } catch (e: RuntimeException) {
-                context.startActivity(intent)
-            }
+            // A normal launch, exactly like tapping the icon. (startAssistantActivity
+            // puts the screen in a special assistant window that Android hides
+            // with the session, which can leave the app impossible to reopen.)
+            context.startActivity(
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            )
         }
         // The app is the interface; this session has nothing of its own to show.
         hide()

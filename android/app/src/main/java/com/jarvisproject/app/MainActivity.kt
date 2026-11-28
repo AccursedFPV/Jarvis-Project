@@ -67,6 +67,7 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
         window.statusBarColor = bg
         window.navigationBarColor = bg
+        if (showLastCrash()) return
         setContentView(buildLayout())
         tts = TextToSpeech(this) { code ->
             ttsReady = code == TextToSpeech.SUCCESS
@@ -89,6 +90,33 @@ class MainActivity : Activity() {
         if (::lockCover.isInitialized) {
             lockCover.visibility = if (isLocked()) View.VISIBLE else View.GONE
         }
+    }
+
+    /** If the app crashed last time, show what happened (once) before anything else. */
+    private fun showLastCrash(): Boolean {
+        val file = java.io.File(filesDir, JarvisApp.CRASH_FILE)
+        val report = runCatching { file.readText() }.getOrNull() ?: return false
+        file.delete()
+        val text = TextView(this).apply {
+            this.text = "Jarvis crashed last time. Screenshot this and send it to whoever is fixing it, then tap Continue.\n\n$report"
+            setTextColor(textColor)
+            textSize = 12f
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setTextIsSelectable(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            fitsSystemWindows = true
+        }
+        val scroller = ScrollView(this).apply { addView(text) }
+        box.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        box.addView(Button(this).apply {
+            this.text = "Continue"
+            setOnClickListener { recreate() }
+        })
+        setContentView(box)
+        return true
     }
 
     override fun onDestroy() {
