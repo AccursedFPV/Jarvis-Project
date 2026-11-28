@@ -64,9 +64,14 @@ apt-get update -qq
 apt-get install -y -qq git python3-venv python3-pip >/dev/null
 
 echo "==> fetching upstream isair/jarvis"
+# The end of this script chowns the checkout to $SERVICE_USER, so on the next
+# run root's git sees a repo owned by another user and refuses to touch it
+# ("detected dubious ownership"), which killed every re-install at the fetch.
+# Safe directories are passed per command, so root's global config stays clean.
+SAFE=(-c safe.directory="$UPSTREAM_DIR")
 if [ -d "$UPSTREAM_DIR/.git" ]; then
-    git -C "$UPSTREAM_DIR" fetch --depth 1 origin main
-    git -C "$UPSTREAM_DIR" reset --hard origin/main
+    git "${SAFE[@]}" -C "$UPSTREAM_DIR" fetch --depth 1 origin main
+    git "${SAFE[@]}" -C "$UPSTREAM_DIR" reset --hard origin/main
 else
     git clone --depth 1 "$UPSTREAM_REPO" "$UPSTREAM_DIR"
 fi
