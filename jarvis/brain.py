@@ -236,6 +236,50 @@ class UpstreamBrain:
 
     # ---------------------------------------------------------------------- chat
 
+    def _describe_pictures(self, parts: List[Any], model: Any) -> str:
+        words = " ".join(
+            str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text"
+        ).strip()
+        pictures = [p for p in parts if isinstance(p, dict) and p.get("type") == "image_url"]
+        if not pictures:
+            return words
+        from .config import api_key, llm_timeout, resolve_base_url
+        from .llm import LLM
+
+        vision = str(model or getattr(self.config, "vision_model", "") or "").strip()
+        try:
+            llm = LLM(api_key=api_key() or "local", base_url=resolve_base_url(self.config),
+                      model=vision, timeout=llm_timeout())
+            reply = llm.chat(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Describe the attached picture(s) for an assistant that cannot see them. "
+                            "Be specific and factual: objects, people (no guesses about identity), "
+                            "any text exactly as written, numbers, screens, error messages, labels. "
+                            "If the user's message asks something about the picture, include what is "
+                            "needed to answer it. No preamble."
+                        ),
+                    },
+                    {"role": "user", "content": [{"type": "text", "text": words or "(no message)"}] + pictures},
+                ],
+                temperature=0.2,
+                model=vision,
+            )
+            description = (reply.content or "").strip()
+        except Exception as exc:
+            description = ""
+            sys.stderr.write("picture description failed: %s: %s\n" % (type(exc).__name__, exc))
+        count = len(pictures)
+        label = "a picture" if count == 1 else "%d pictures" % count
+        if not description:
+            return (words + "\n\n" if words else "") + (
+                "[The user attached %s, but it could not be looked at just now. Say so.]" % label)
+        return (words + "\n\n" if words else "") + (
+            "[The user attached %s. A vision model described it as follows; treat this as what "
+            "you can see:]\n%s" % (label, description))
+
     def chat(
         self,
         user_text: Any,
@@ -247,10 +291,9 @@ class UpstreamBrain:
         should_stop: Any = None,
     ) -> str:
         if isinstance(user_text, list):
-            return (
-                "Pictures need the built-in vision model, which this upstream brain does not "
-                "use. Ask in words, or attach the file as text (a .txt, .py or .md) instead."
-            )
+            # Upstream's engine is text-only: have the vision model describe
+            # each picture, and hand the brain the words plus the description.
+            user_text = self._describe_pictures(user_text, model)
         text = str(user_text or "").strip()
         if not text:
             return "I did not get any text there."

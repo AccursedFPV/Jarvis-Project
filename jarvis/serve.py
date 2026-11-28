@@ -1003,6 +1003,10 @@ class JarvisServer(ThreadingHTTPServer):
         self.chats = Chats(state_dir() / "chats")
         self.uploads = state_dir() / "uploads"
         self.uploads.mkdir(parents=True, exist_ok=True)
+        from .tts import Speaker
+
+        # Server-side voice for the phone app (Kokoro), if installed.
+        self.speaker = Speaker()
 
     def conversation(self, chat_id: str) -> dict:
         data = self.chats.load(chat_id) if chat_id else None
@@ -1207,6 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
                 # A brain that reports its own facts (the upstream engine).
                 payload = {"ok": True, "version": __version__}
                 payload.update(describe())
+                payload.update(self.server.speaker.describe())
                 self._json(200, payload)
                 return
             self._json(
@@ -1221,6 +1226,7 @@ class Handler(BaseHTTPRequestHandler):
                     "thinking": self.server.agent.llm.thinking or "vendor default",
                     "search": "exa" if os.environ.get("EXA_API_KEY", "").strip() else "scrapers",
                     "skills": len(self.server.agent.toolbox.schemas()),
+                    **self.server.speaker.describe(),
                 },
             )
             return
@@ -1272,6 +1278,27 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parts.query)
         if not self._authorised(query):
             self._json(401, {"error": "unauthorised - send Authorization: Bearer <token>"})
+            return
+
+        if parts.path == "/speak":
+            # The reply read out by the server's voice, as a WAV file.
+            try:
+                payload = json.loads(self._body().decode("utf-8", "replace") or "{}")
+            except json.JSONDecodeError:
+                self._json(400, {"error": "body must be JSON"})
+                return
+            text = str(payload.get("text") or "") if isinstance(payload, dict) else ""
+            voice = str(payload.get("voice") or "") if isinstance(payload, dict) else ""
+            try:
+                audio = self.server.speaker.speak(text, voice)
+            except RuntimeError as exc:
+                self._json(503, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(audio)))
+            self.end_headers()
+            self.wfile.write(audio)
             return
 
         if parts.path == "/upload":

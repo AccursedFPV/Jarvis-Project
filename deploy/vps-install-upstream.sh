@@ -45,9 +45,10 @@ echo "    app: $APP_DIR    upstream: $UPSTREAM_DIR"
 # the bridge and its tool server are always the same commit.
 [ -d "$REPO_DIR/jarvis" ] && [ -d "$REPO_DIR/brain" ] || fail "run this from the repo checkout (no jarvis/ and brain/ next to deploy/)"
 echo "==> installing the app code from $REPO_DIR"
-install -d "$APP_DIR/jarvis" "$APP_DIR/brain"
+install -d "$APP_DIR/jarvis" "$APP_DIR/brain" "$APP_DIR/tts"
 cp "$REPO_DIR/jarvis/"*.py "$APP_DIR/jarvis/"
 cp "$REPO_DIR/brain/"*.py "$REPO_DIR/brain/requirements.txt" "$APP_DIR/brain/"
+cp "$REPO_DIR/tts/"*.py "$APP_DIR/tts/"
 
 [ -f "$APP_DIR/brain/jarvis_brain.py" ] || fail "brain/jarvis_brain.py is missing from the checkout"
 [ -f "$APP_DIR/brain/jarvis_tools_mcp.py" ] || fail "brain/jarvis_tools_mcp.py is missing from the checkout"
@@ -108,6 +109,12 @@ chmod 600 "$ENV_FILE"
 # The bridge writes its own config and SQLite memory under JARVIS_HOME.
 chown -R "$SERVICE_USER":"$SERVICE_USER" "$UPSTREAM_DIR" "$APP_DIR/brain" 2>/dev/null || true
 chown "$SERVICE_USER":"$SERVICE_USER" "$APP_DIR"/jarvis/*.py 2>/dev/null || true
+
+# The phone app's server voice. Optional: a failure here leaves chat working.
+if ! bash "$REPO_DIR/deploy/install-tts.sh"; then
+    echo "warning: server voice not installed; replies use the phone's voice" >&2
+fi
+chown -R "$SERVICE_USER":"$SERVICE_USER" "$APP_DIR/tts" 2>/dev/null || true
 
 echo "==> restarting the service"
 systemctl restart jarvis-serve
