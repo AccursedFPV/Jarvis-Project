@@ -26,6 +26,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -46,6 +47,9 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var input: EditText
     private lateinit var talk: Button
+    // Covers everything while the phone is locked: the chat must not be read
+    // or used from the lock screen.
+    private lateinit var lockCover: View
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -101,19 +105,51 @@ class MainActivity : Activity() {
         launch.removeExtra(EXTRA_LISTEN)
         if (server().isBlank() || token().isBlank()) return
         handsFree = true
-        val keyguard = getSystemService(KeyguardManager::class.java)
-        if (keyguard != null && keyguard.isKeyguardLocked) {
+        if (isLocked()) {
             // Jarvis can run commands on the server, so a locked phone must be
-            // unlocked first: show over the lock screen and ask for it.
+            // unlocked first. Showing over the lock screen is only so Android
+            // will ask for the fingerprint; everything stays covered meanwhile.
+            lockCover.visibility = View.VISIBLE
             setShowWhenLocked(true)
             setTurnScreenOn(true)
-            keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-                override fun onDismissSucceeded() { startListening() }
-                override fun onDismissCancelled() { handsFree = false; setStatus("locked") }
-                override fun onDismissError() { handsFree = false; setStatus("locked") }
-            })
+            getSystemService(KeyguardManager::class.java)?.requestDismissKeyguard(
+                this,
+                object : KeyguardManager.KeyguardDismissCallback() {
+                    override fun onDismissSucceeded() {
+                        unlocked()
+                        // Android may still report "locked" for a moment here.
+                        startListening(justUnlocked = true)
+                    }
+                    override fun onDismissCancelled() = giveUp()
+                    override fun onDismissError() = giveUp()
+                },
+            )
         } else {
             startListening()
+        }
+    }
+
+    private fun isLocked(): Boolean =
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    private fun unlocked() {
+        lockCover.visibility = View.GONE
+        setShowWhenLocked(false)
+        setTurnScreenOn(false)
+    }
+
+    /** Unlock was cancelled or failed: leave nothing behind on the lock screen. */
+    private fun giveUp() {
+        handsFree = false
+        setShowWhenLocked(false)
+        finish()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Belt and braces: whenever the app is on screen while locked, cover it.
+        if (::lockCover.isInitialized) {
+            if (isLocked()) lockCover.visibility = View.VISIBLE else unlocked()
         }
     }
 
@@ -227,7 +263,20 @@ class MainActivity : Activity() {
         val talkParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64))
         talkParams.setMargins(dp(12), dp(4), dp(12), dp(14))
         root.addView(talk, talkParams)
-        return root
+        lockCover = TextView(this).apply {
+            text = "Unlock to use Jarvis"
+            setTextColor(dim)
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setBackgroundColor(bg)
+            isClickable = true   // swallow every touch meant for what is underneath
+            isFocusable = true
+            visibility = View.GONE
+        }
+        val frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        frame.addView(lockCover, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        return frame
     }
 
     private fun bubble(text: String, mine: Boolean) {
@@ -346,6 +395,10 @@ class MainActivity : Activity() {
     }
 
     private fun ask(text: String) {
+        if (isLocked()) {
+            lockCover.visibility = View.VISIBLE
+            return
+        }
         if (busy) {
             Toast.makeText(this, "Still on the last one.", Toast.LENGTH_SHORT).show()
             return
@@ -404,7 +457,11 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- listening
 
-    private fun startListening() {
+    private fun startListening(justUnlocked: Boolean = false) {
+        if (!justUnlocked && isLocked()) {
+            lockCover.visibility = View.VISIBLE
+            return
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             return
