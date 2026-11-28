@@ -91,7 +91,9 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             "llm_base_url": base_url,
             "llm_api_key": api_key,
             "llm_chat_model": model,
-            "fast_model": model,
+            # Upstream's fast tier: tool router, memory lookups, graph
+            # placement. JARVIS_BRAIN_FAST_MODEL points it at a quicker model.
+            "fast_model": _setting("JARVIS_BRAIN_FAST_MODEL", default=model),
             "db_path": str(path.parent / "jarvis.db"),
             "tts_enabled": False,
             "dictation_enabled": False,
@@ -240,6 +242,84 @@ def _install_exa_search() -> bool:
     return True
 
 
+def timing(message: str) -> None:
+    """One timing line for the service log (kept by jarvis/brain.py)."""
+    try:
+        sys.stderr.write("[  timing  ] %s\n" % message)
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _install_timing() -> None:
+    """Time every model call and tool run so a slow turn can be explained.
+
+    Wraps upstream's OpenAI-compatible backend and its tool runner in place.
+    The label is the start of the system prompt, which names the step
+    (tool router, planner, persona reply, summariser, graph extraction...).
+    """
+    import time as _time
+
+    from jarvis.llm import openai_compatible
+    from jarvis.reply import engine as reply_engine
+    from jarvis.tools import registry
+
+    backend = openai_compatible.OpenAICompatibleBackend
+
+    def label_of(args: tuple, kwargs: dict, method: str) -> str:
+        text = ""
+        if method in ("direct", "streaming"):
+            text = kwargs.get("system_prompt") or (args[1] if len(args) > 1 else "")
+        elif method == "chat":
+            messages = kwargs.get("messages") or (args[1] if len(args) > 1 else [])
+            for message in messages or []:
+                if isinstance(message, dict) and message.get("role") == "system":
+                    text = str(message.get("content") or "")
+                    break
+            text = "%d msgs | %s" % (len(messages or []), text)
+        return " ".join(str(text).split())[:70]
+
+    def wrap(method: str) -> None:
+        original = getattr(backend, method, None)
+        if original is None or getattr(original, "_timed", False):
+            return
+
+        def timed(self: Any, *args: Any, **kwargs: Any) -> Any:
+            started = _time.monotonic()
+            ok = "?"
+            try:
+                result = original(self, *args, **kwargs)
+                ok = "ok" if result else "EMPTY"
+                return result
+            except Exception as exc:
+                ok = "ERR %s" % type(exc).__name__
+                raise
+            finally:
+                timing("llm %-9s %5.1fs %-5s %s" % (method, _time.monotonic() - started, ok, label_of(args, kwargs, method)))
+
+        timed._timed = True  # type: ignore[attr-defined]
+        setattr(backend, method, timed)
+
+    for method in ("direct", "streaming", "chat", "embed"):
+        wrap(method)
+
+    run_tool = registry.run_tool_with_retries
+    if not getattr(run_tool, "_timed", False):
+
+        def timed_tool(*args: Any, **kwargs: Any) -> Any:
+            name = kwargs.get("tool_name") or (args[2] if len(args) > 2 else "?")
+            started = _time.monotonic()
+            try:
+                return run_tool(*args, **kwargs)
+            finally:
+                timing("tool %s %.1fs" % (name, _time.monotonic() - started))
+
+        timed_tool._timed = True  # type: ignore[attr-defined]
+        registry.run_tool_with_retries = timed_tool
+        # The engine imported the function by name, so patch its copy too.
+        reply_engine.run_tool_with_retries = timed_tool
+
+
 class Brain:
     """One question at a time through upstream's reply engine."""
 
@@ -279,6 +359,10 @@ class Brain:
                 self.search = "exa"
         except Exception as exc:
             sys.stderr.write("exa search not installed: %s: %s\n" % (type(exc).__name__, exc))
+        try:
+            _install_timing()
+        except Exception as exc:
+            sys.stderr.write("timing not installed: %s: %s\n" % (type(exc).__name__, exc))
         # Upstream's engine reads MCP tools from a cache its desktop daemon
         # fills; running the engine directly means we have to fill it, or the
         # model never sees self__run_command / self__read_file.
@@ -322,6 +406,9 @@ class Brain:
         # can take a while after its reply is already on screen. Wait for it
         # here instead of bouncing the new message with "busy". Only one turn
         # ever runs at a time, so the shared SQLite handle is never used twice.
+        import time as _time
+
+        turn_start = _time.monotonic()
         waited = 0.0
         while not self.busy.acquire(timeout=0.5):
             waited += 0.5
@@ -331,9 +418,12 @@ class Brain:
             if waited >= 120.0:
                 emit("busy")
                 return
+        if waited:
+            timing("turn waited %.1fs for the previous turn or a memory save" % waited)
         try:
             assert self.engine is not None and self.cfg is not None
             assert self.db is not None and self.memory is not None
+            engine_start = _time.monotonic()
             with contextlib.redirect_stdout(sys.stderr):
                 reply = self.engine(
                     db=self.db,
@@ -349,7 +439,7 @@ class Brain:
                 emit("reply", text="", cancelled=True)
                 return
             emit("reply", text=str(reply or ""))
-            self._maybe_write_diary()
+            timing("turn reply after %.1fs (engine %.1fs)" % (_time.monotonic() - turn_start, _time.monotonic() - engine_start))
         except Exception as exc:  # a broken turn must not kill the bridge
             traceback.print_exc(file=sys.stderr)
             emit("error", text="%s: %s" % (type(exc).__name__, exc))
@@ -387,6 +477,9 @@ class Brain:
     def write_diary(self, force: bool) -> None:
         if self.memory is None or not self.memory.has_pending_chunks():
             return
+        import time as _time
+
+        started = _time.monotonic()
         try:
             assert self.diary_update is not None and self.db is not None
             assert self.cfg is not None and self.memory is not None
@@ -405,6 +498,8 @@ class Brain:
                 )
         except Exception:
             traceback.print_exc(file=sys.stderr)
+        finally:
+            timing("memory save (diary + graph, force=%s) %.1fs" % (force, _time.monotonic() - started))
 
     def new_session(self) -> None:
         from jarvis.memory.conversation import DialogueMemory

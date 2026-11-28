@@ -32,7 +32,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 # Upstream debug categories worth keeping in the service log.
-_LOGGED_DEBUG = {"memory", "llm", "web", "mcp", "tools", "planning"}
+_LOGGED_DEBUG = {"memory", "llm", "web", "mcp", "tools", "planning", "timing"}
 
 
 class UpstreamBrain:
