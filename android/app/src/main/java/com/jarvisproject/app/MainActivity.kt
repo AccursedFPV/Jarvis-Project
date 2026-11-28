@@ -10,6 +10,9 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -26,16 +29,20 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import java.io.File
 import java.util.Locale
 
 /**
  * One dark screen, like the web page: the conversation, a text box, and a big
- * talk button. Speech goes through the phone's own recognizer; replies are
- * spoken with the phone's text-to-speech (a better voice comes later).
+ * talk button, plus a + button for photos and files. Speech goes through the
+ * phone's own recognizer; replies are spoken by the server's voice (Kokoro on
+ * the VPS) when it has one, otherwise by the phone's text-to-speech.
  */
 class MainActivity : Activity() {
 
@@ -56,6 +63,13 @@ class MainActivity : Activity() {
     private var listening = false
     private var busy = false
 
+    private lateinit var serverVoice: ServerVoice
+    // Photos and files waiting to go out with the next message.
+    private val pending = mutableListOf<Pending>()
+    private lateinit var chips: LinearLayout
+    private lateinit var chipsScroll: HorizontalScrollView
+    private var cameraFile: File? = null
+
     private val bg = Color.parseColor("#0B0F17")
     private val panel = Color.parseColor("#121826")
     private val accent = Color.parseColor("#4DA3FF")
@@ -68,6 +82,7 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         if (showLastCrash()) return
+        serverVoice = ServerVoice(this) { client() }
         setContentView(buildLayout())
         tts = TextToSpeech(this) { code ->
             ttsReady = code == TextToSpeech.SUCCESS
@@ -77,6 +92,7 @@ class MainActivity : Activity() {
             showSettings(firstRun = true)
         } else {
             addMeta("Ask me anything.")
+            refreshServerVoices()
         }
     }
 
@@ -120,6 +136,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (::serverVoice.isInitialized) serverVoice.stop()
         recognizer?.destroy()
         tts?.shutdown()
         super.onDestroy()
@@ -187,11 +204,32 @@ class MainActivity : Activity() {
         scroll.addView(log)
         root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        chips = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), dp(4), dp(12), 0)
+        }
+        chipsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(chips)
+        }
+        root.addView(chipsScroll)
+
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
+        val attach = Button(this).apply {
+            text = "+"
+            textSize = 22f
+            setTextColor(textColor)
+            background = rounded(panel, 14, Color.parseColor("#2A3346"))
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { showAttachMenu() }
+        }
+        row.addView(attach, LinearLayout.LayoutParams(dp(48), dp(48)))
+        row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         input = EditText(this).apply {
             hint = "Message Jarvis"
             setHintTextColor(dim)
@@ -311,7 +349,7 @@ class MainActivity : Activity() {
         box.addView(address)
         box.addView(secret)
         box.addView(Button(this).apply {
-            text = "Voice: ${voiceLabel(tts?.voice)}"
+            text = "Voice: ${currentVoiceLabel()}"
             isAllCaps = false
             setOnClickListener { showVoicePicker() }
         })
@@ -363,42 +401,81 @@ class MainActivity : Activity() {
         return "${voice.locale.displayCountry} $id ($where)"
     }
 
+    /** Server voices the VPS offers (from /health), e.g. bm_george. Empty if none. */
+    private fun serverVoices(): List<String> =
+        (prefs.getString("server_voices", "") ?: "").split(",").filter { it.isNotBlank() }
+
+    private fun refreshServerVoices() {
+        Thread {
+            val health = runCatching { client().health() }.getOrNull() ?: return@Thread
+            val list = health.optJSONArray("voices")
+            val voices = (0 until (list?.length() ?: 0)).map { list!!.getString(it) }
+            prefs.edit().putString("server_voices", voices.joinToString(",")).apply()
+            // First time the server has a voice: use it instead of the phone's.
+            if (voices.isNotEmpty() && prefs.getString("voice", null) == null) {
+                prefs.edit().putString("voice", SERVER_PREFIX + voices.first()).apply()
+            }
+        }.start()
+    }
+
+    private fun serverVoiceLabel(id: String): String =
+        "Server: " + id.substringAfter('_').replaceFirstChar { it.uppercase() } +
+            if (id.startsWith("b")) " (British)" else ""
+
+    private fun currentVoiceLabel(): String {
+        val saved = prefs.getString("voice", null)
+        if (saved != null && saved.startsWith(SERVER_PREFIX)) return serverVoiceLabel(saved.removePrefix(SERVER_PREFIX))
+        return voiceLabel(tts?.voice)
+    }
+
     private fun applyVoice() {
         val engine = tts ?: return
         val saved = prefs.getString("voice", null)
         val voices = englishVoices()
         val chosen = voices.firstOrNull { it.name == saved }
-            // First run: try a British male voice. These ids are my best guess at
-            // Google's male British voices; the picker in Settings is the real fix.
+            // Also the fallback when the server voice is chosen: a British male
+            // phone voice if there is one (best guess at Google's ids).
             ?: voices.firstOrNull { it.locale.country == "GB" && !it.isNetworkConnectionRequired && (it.name.contains("rjs") || it.name.contains("gbd")) }
         if (chosen != null) engine.voice = chosen else engine.language = Locale.UK
     }
 
     private fun showVoicePicker() {
         val engine = tts
-        val voices = englishVoices()
-        if (engine == null || !ttsReady || voices.isEmpty()) {
+        val phone = if (engine != null && ttsReady) englishVoices() else emptyList()
+        val server = serverVoices()
+        if (phone.isEmpty() && server.isEmpty()) {
             Toast.makeText(this, "No voices available yet. Try again in a moment.", Toast.LENGTH_LONG).show()
             return
         }
-        val before = engine.voice
-        var picked = voices.indexOfFirst { it.name == before?.name }
+        val keys = server.map { SERVER_PREFIX + it } + phone.map { it.name }
+        val labels = server.map { serverVoiceLabel(it) } + phone.map { "Phone: " + voiceLabel(it) }
+        val before = engine?.voice
+        var picked = keys.indexOf(prefs.getString("voice", null))
+        val sample = "Good evening. Jarvis, at your service."
         AlertDialog.Builder(this)
             .setTitle("Pick a voice (tap to hear it)")
-            .setSingleChoiceItems(voices.map { voiceLabel(it) }.toTypedArray(), picked) { _, which ->
+            .setSingleChoiceItems(labels.toTypedArray(), picked) { _, which ->
                 picked = which
-                engine.voice = voices[which]
-                engine.speak("Good evening. Jarvis, at your service.", TextToSpeech.QUEUE_FLUSH, null, "voice-sample")
+                stopSpeaking()
+                val key = keys[which]
+                if (key.startsWith(SERVER_PREFIX)) {
+                    serverVoice.speak(sample, key.removePrefix(SERVER_PREFIX)) { why ->
+                        ui.post { Toast.makeText(this, "Server voice: $why", Toast.LENGTH_LONG).show() }
+                    }
+                } else {
+                    engine?.voice = phone[which - server.size]
+                    engine?.speak(sample, TextToSpeech.QUEUE_FLUSH, null, "voice-sample")
+                }
             }
             .setPositiveButton("Use this") { _, _ ->
                 if (picked >= 0) {
-                    prefs.edit().putString("voice", voices[picked].name).apply()
-                    addMeta("Voice: ${voiceLabel(voices[picked])}")
+                    prefs.edit().putString("voice", keys[picked]).apply()
+                    addMeta("Voice: ${labels[picked]}")
                 }
             }
             .setNegativeButton("Cancel") { _, _ ->
-                engine.stop()
-                if (before != null) engine.voice = before
+                stopSpeaking()
+                if (before != null) engine?.voice = before
             }
             .show()
     }
@@ -410,7 +487,8 @@ class MainActivity : Activity() {
             ui.post {
                 result.onSuccess { h ->
                     setStatus("ready")
-                    addMeta("Connected: version ${h.optString("version")}, ${h.optString("brain")}")
+                    addMeta("Connected: version ${h.optString("version")}, ${h.optString("brain")}, voice: ${h.optString("voice", "phone")}")
+                    refreshServerVoices()
                 }.onFailure { e ->
                     setStatus("not connected")
                     addMeta("Could not reach Jarvis: ${e.message}. Is Tailscale on?")
@@ -423,12 +501,12 @@ class MainActivity : Activity() {
 
     private fun sendTyped() {
         val text = input.text.toString().trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() && pending.isEmpty()) return
         input.setText("")
         ask(text)
     }
 
-    private fun ask(text: String) {
+    private fun ask(typed: String) {
         if (isLocked()) {
             lockCover.visibility = View.VISIBLE
             return
@@ -438,13 +516,26 @@ class MainActivity : Activity() {
             return
         }
         if (server().isBlank() || token().isBlank()) { showSettings(firstRun = true); return }
-        tts?.stop()
+        stopSpeaking()
         busy = true
-        bubble(text, mine = true)
-        setStatus("thinking...")
+        val attached = pending.toList()
+        pending.clear()
+        renderChips()
+        val text = typed.ifBlank {
+            if (attached.any { it.image }) "What do you make of this?" else "Take a look at this."
+        }
+        bubble(text + attached.joinToString("") { "\n" + (if (it.image) "[photo] " else "[file] ") + it.name }, mine = true)
+        setStatus(if (attached.isEmpty()) "thinking..." else "uploading...")
         val started = System.currentTimeMillis()
         Thread {
-            val result = runCatching { client().ask(text, chatId()) }
+            val result = runCatching {
+                val uploaded = attached.map { item ->
+                    val (name, bytes) = Attachments.read(contentResolver, item)
+                    client().upload(name, bytes)
+                }
+                if (attached.isNotEmpty()) ui.post { setStatus("thinking...") }
+                client().ask(text, chatId(), uploaded)
+            }
             ui.post {
                 busy = false
                 result.onSuccess { reply ->
@@ -458,13 +549,18 @@ class MainActivity : Activity() {
                 }.onFailure { e ->
                     setStatus("error")
                     addMeta("Failed: ${e.message ?: e.javaClass.simpleName}")
+                    // Keep the attachments so a retry does not mean picking them again.
+                    if (attached.isNotEmpty() && pending.isEmpty()) {
+                        pending.addAll(attached)
+                        renderChips()
+                    }
                 }
             }
         }.start()
     }
 
     private fun newChat() {
-        tts?.stop()
+        stopSpeaking()
         Thread {
             val result = runCatching { client().newChat() }
             ui.post {
@@ -480,13 +576,124 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun stopSpeaking() {
+        tts?.stop()
+        if (::serverVoice.isInitialized) serverVoice.stop()
+    }
+
     private fun speak(text: String) {
+        val saved = prefs.getString("voice", null)
+        if (saved != null && saved.startsWith(SERVER_PREFIX) && serverVoices().isNotEmpty()) {
+            serverVoice.speak(text, saved.removePrefix(SERVER_PREFIX)) { why ->
+                ui.post {
+                    addMeta("Server voice unavailable ($why), using the phone's.")
+                    phoneSpeak(text)
+                }
+            }
+            return
+        }
+        phoneSpeak(text)
+    }
+
+    private fun phoneSpeak(text: String) {
         if (!ttsReady) return
         // Links and markdown read badly out loud.
         val spoken = text.replace(Regex("https?://\\S+"), "")
             .replace(Regex("[*_#`>]"), "")
             .replace("Learned:", ". Learned:")
         tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+    }
+
+    // -------------------------------------------------------------- attachments
+
+    private fun showAttachMenu() {
+        AlertDialog.Builder(this)
+            .setItems(arrayOf("Take a photo", "Choose photos", "Choose a file")) { _, which ->
+                when (which) {
+                    0 -> takePhoto()
+                    1 -> choosePhotos()
+                    else -> chooseFiles()
+                }
+            }
+            .show()
+    }
+
+    private fun takePhoto() {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        cameraFile = file
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { startActivityForResult(intent, REQ_CAMERA) }
+            .onFailure { addMeta("No camera app found.") }
+    }
+
+    private fun choosePhotos() {
+        val intent = if (Build.VERSION.SDK_INT >= 33) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 5)
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching { startActivityForResult(intent, REQ_PHOTOS) }
+            .onFailure { addMeta("No photo picker found.") }
+    }
+
+    private fun chooseFiles() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        runCatching { startActivityForResult(intent, REQ_FILES) }
+            .onFailure { addMeta("No file picker found.") }
+    }
+
+    @Deprecated("Activity result API, kept to avoid extra libraries")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_CAMERA -> cameraFile?.takeIf { it.length() > 0 }?.let { file ->
+                addPending(Uri.fromFile(file), file.name, image = true)
+            }
+            REQ_PHOTOS, REQ_FILES -> {
+                val uris = mutableListOf<Uri>()
+                data?.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
+                if (uris.isEmpty()) data?.data?.let { uris.add(it) }
+                for (uri in uris) {
+                    val name = Attachments.displayName(contentResolver, uri, "attachment")
+                    addPending(uri, name, requestCode == REQ_PHOTOS || Attachments.isImage(contentResolver, uri, name))
+                }
+            }
+        }
+    }
+
+    private fun addPending(uri: Uri, name: String, image: Boolean) {
+        if (pending.size >= 10) {
+            Toast.makeText(this, "Up to 10 attachments per message.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pending.add(Pending(uri, name, image))
+        renderChips()
+    }
+
+    private fun renderChips() {
+        chips.removeAllViews()
+        for (item in pending.toList()) {
+            val chip = TextView(this).apply {
+                text = (if (item.image) "Photo: " else "File: ") + item.name.take(24) + "  x"
+                setTextColor(textColor)
+                textSize = 13f
+                background = rounded(panel, 14, Color.parseColor("#2A3346"))
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener { pending.remove(item); renderChips() }
+            }
+            val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            params.setMargins(0, 0, dp(6), 0)
+            chips.addView(chip, params)
+        }
+        chipsScroll.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
     }
 
     // ---------------------------------------------------------------- listening
@@ -505,7 +712,7 @@ class MainActivity : Activity() {
             addMeta("This phone has no speech recognizer available.")
             return
         }
-        tts?.stop()
+        stopSpeaking()
         // Name Google's recognizer outright: once Jarvis is the assistant, the
         // phone's default recognizer is our pass-through one.
         val rec = recognizer ?: (Recognizers.pick(this)?.let { SpeechRecognizer.createSpeechRecognizer(this, it) }
@@ -568,5 +775,9 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 7
+        private const val REQ_CAMERA = 11
+        private const val REQ_PHOTOS = 12
+        private const val REQ_FILES = 13
+        private const val SERVER_PREFIX = "server:"
     }
 }

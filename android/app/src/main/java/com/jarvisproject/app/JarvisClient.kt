@@ -16,9 +16,60 @@ class JarvisClient(private val baseUrl: String, private val token: String) {
 
     data class Reply(val text: String, val chatId: String)
 
+    /** A file the server stored: its stored name and "image" or "file". */
+    data class Uploaded(val name: String, val kind: String)
+
+    /** Upload one photo or file; the server keeps it for the next message. */
+    fun upload(name: String, bytes: ByteArray): Uploaded {
+        val conn = URL(baseUrl + "/upload?name=" + Uri.encode(name)).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 120_000
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", "application/octet-stream")
+            conn.outputStream.use { it.write(bytes) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code == 401) throw ServerError("Wrong token (401). Check Settings.")
+            if (code !in 200..299) throw ServerError("Upload failed: HTTP $code")
+            val data = JSONObject(text)
+            return Uploaded(data.getString("name"), data.optString("kind", "file"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** The reply read out by the server's voice, as WAV bytes. */
+    fun speak(text: String, voice: String): ByteArray {
+        val conn = URL("$baseUrl/speak").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 90_000
+            conn.doOutput = true
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { it.write(JSONObject().put("text", text).put("voice", voice).toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val reason = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                throw ServerError("server voice: HTTP $code ${runCatching { JSONObject(reason).optString("error") }.getOrDefault("")}".trim())
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     /** Ask one question. Blocks until the full answer is back (can take a minute). */
-    fun ask(message: String, chatId: String): Reply {
-        val body = JSONObject().put("message", message).put("chat", chatId)
+    fun ask(message: String, chatId: String, files: List<Uploaded> = emptyList()): Reply {
+        val list = org.json.JSONArray()
+        for (f in files) list.put(JSONObject().put("name", f.name).put("kind", f.kind))
+        val body = JSONObject().put("message", message).put("chat", chatId).put("files", list)
         val data = request("POST", "/chat", body, readTimeoutMs = 300_000)
         return Reply(data.optString("reply", ""), data.optString("chat", chatId))
     }

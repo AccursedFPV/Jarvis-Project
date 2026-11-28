@@ -48,7 +48,7 @@ class LayoutTest {
         fun walk(v: View) { all.add(v); if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i)) }
         walk(activity.findViewById(android.R.id.content))
         fun byText(t: String) = all.first { (it as? TextView)?.text?.toString() == t }
-        for (label in listOf("J A R V I S", "New", "Settings", "Send", "Tap to talk")) onScreen(byText(label), label)
+        for (label in listOf("J A R V I S", "New", "Settings", "+", "Send", "Tap to talk")) onScreen(byText(label), label)
         onScreen(all.first { it is android.widget.EditText }, "text box")
         val scroll = all.first { it is android.widget.ScrollView }
         assert(scroll.height > 1200) { "conversation area too small: ${scroll.height}" }

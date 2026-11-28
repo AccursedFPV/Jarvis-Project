@@ -56,7 +56,10 @@ android {
 }
 
 dependencies {
+    // FileProvider, so the camera app can save a photo for Jarvis.
+    implementation("androidx.core:core:1.13.1")
     // Tests only: run the real screen on a desktop JVM to check its layout.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -36,6 +36,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Lets the camera app save the photo it takes for Jarvis. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Digital assistant: Settings > Apps > Default apps > Digital assistant app. -->
         <service
             android:name=".AssistService"
