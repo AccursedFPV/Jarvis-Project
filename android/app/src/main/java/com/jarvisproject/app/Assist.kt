@@ -1,5 +1,6 @@
 package com.jarvisproject.app
 
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -12,7 +13,7 @@ import android.speech.RecognitionService
 /**
  * Jarvis as the phone's digital assistant. Android starts this service when
  * Jarvis is chosen in Settings; holding the power button then shows a session,
- * which opens the app already listening.
+ * which opens the app (or, on a locked phone, opens it once unlocked).
  */
 class AssistService : VoiceInteractionService() {
     // Android keeps this service running while Jarvis is the assistant, so
@@ -31,20 +32,22 @@ class AssistService : VoiceInteractionService() {
     }
 }
 
-class AssistSessionService : VoiceInteractionSessionService() {
-    override fun onNewSession(args: Bundle?): VoiceInteractionSession = AssistSession(this)
-}
-
 class AssistSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        val intent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra(MainActivity.EXTRA_LISTEN, true)
-        try {
-            startAssistantActivity(intent)
-        } catch (e: RuntimeException) {
-            context.startActivity(intent)
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        if (keyguard?.isKeyguardLocked == true) {
+            // Nothing is shown on the lock screen: Jarvis can run commands on
+            // the server. Open it as soon as the owner unlocks instead.
+            UnlockWatch.arm()
+        } else {
+            val intent = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            try {
+                startAssistantActivity(intent)
+            } catch (e: RuntimeException) {
+                context.startActivity(intent)
+            }
         }
         // The app is the interface; this session has nothing of its own to show.
         hide()

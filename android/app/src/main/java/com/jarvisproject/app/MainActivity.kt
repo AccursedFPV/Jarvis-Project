@@ -17,7 +17,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.text.InputType
 import android.text.util.Linkify
 import android.view.Gravity
@@ -56,9 +55,6 @@ class MainActivity : Activity() {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var busy = false
-    // Opened by the power button: keep the conversation going by voice,
-    // listening again after each spoken reply until nothing is said.
-    private var handsFree = false
 
     private val bg = Color.parseColor("#0B0F17")
     private val panel = Color.parseColor("#121826")
@@ -74,85 +70,24 @@ class MainActivity : Activity() {
         setContentView(buildLayout())
         tts = TextToSpeech(this) { code ->
             ttsReady = code == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                tts?.language = Locale.UK
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {}
-                    override fun onError(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) {
-                        ui.post { if (handsFree && !busy && !listening && !isFinishing) startListening() }
-                    }
-                })
-            }
+            if (ttsReady) tts?.language = Locale.UK
         }
         if (server().isBlank() || token().isBlank()) {
             showSettings(firstRun = true)
         } else {
             addMeta("Ask me anything.")
-            handleLaunch(intent)
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleLaunch(intent)
-    }
-
-    /** Opened from the power button: listen straight away (after unlock if locked). */
-    private fun handleLaunch(launch: Intent?) {
-        if (launch?.getBooleanExtra(EXTRA_LISTEN, false) != true) return
-        launch.removeExtra(EXTRA_LISTEN)
-        if (server().isBlank() || token().isBlank()) return
-        handsFree = true
-        if (isLocked()) {
-            // Jarvis can run commands on the server, so a locked phone must be
-            // unlocked first. Showing over the lock screen is only so Android
-            // will ask for the fingerprint; everything stays covered meanwhile.
-            lockCover.visibility = View.VISIBLE
-            // Whatever happens to this screen during unlock, the assistant
-            // service brings Jarvis back once the phone is unlocked.
-            UnlockWatch.arm()
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-            getSystemService(KeyguardManager::class.java)?.requestDismissKeyguard(
-                this,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() {
-                        unlocked()
-                        // Android may still report "locked" for a moment here.
-                        startListening(justUnlocked = true)
-                    }
-                    override fun onDismissCancelled() = giveUp()
-                    override fun onDismissError() = giveUp()
-                },
-            )
-        } else {
-            startListening()
         }
     }
 
     private fun isLocked(): Boolean =
         getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
-    private fun unlocked() {
-        lockCover.visibility = View.GONE
-        setShowWhenLocked(false)
-        setTurnScreenOn(false)
-    }
-
-    /** Unlock was cancelled or failed: leave nothing behind on the lock screen. */
-    private fun giveUp() {
-        handsFree = false
-        setShowWhenLocked(false)
-        finish()
-    }
-
     override fun onResume() {
         super.onResume()
-        // Belt and braces: whenever the app is on screen while locked, cover it.
+        // Jarvis never asks to be shown over the lock screen, but if Android
+        // ever puts it there, nothing must be readable or usable.
         if (::lockCover.isInitialized) {
-            if (isLocked()) lockCover.visibility = View.VISIBLE else unlocked()
+            lockCover.visibility = if (isLocked()) View.VISIBLE else View.GONE
         }
     }
 
@@ -460,10 +395,9 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- listening
 
-    private fun startListening(justUnlocked: Boolean = false) {
-        // The unlock callback and the unlock signal can both arrive: one start is enough.
+    private fun startListening() {
         if (listening) return
-        if (!justUnlocked && isLocked()) {
+        if (isLocked()) {
             lockCover.visibility = View.VISIBLE
             return
         }
@@ -494,12 +428,10 @@ class MainActivity : Activity() {
             override fun onResults(results: Bundle?) {
                 setListening(false)
                 val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (words.isNullOrBlank()) { handsFree = false; setStatus("ready") } else ask(words)
+                if (words.isNullOrBlank()) setStatus("ready") else ask(words)
             }
             override fun onError(error: Int) {
                 setListening(false)
-                // Silence after a reply ends the hands-free conversation.
-                handsFree = false
                 setStatus(
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "didn't catch that"
@@ -520,7 +452,6 @@ class MainActivity : Activity() {
     }
 
     private fun stopListening() {
-        handsFree = false
         recognizer?.stopListening()
         setListening(false)
     }
@@ -541,6 +472,5 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_MIC = 7
-        const val EXTRA_LISTEN = "com.jarvisproject.app.LISTEN"
     }
 }

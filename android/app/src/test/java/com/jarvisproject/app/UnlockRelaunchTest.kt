@@ -3,7 +3,6 @@ package com.jarvisproject.app
 import android.content.Intent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,12 +31,11 @@ class UnlockRelaunchTest {
     }
 
     @Test
-    fun unlockAfterPowerButtonOpensJarvisListening() {
+    fun unlockAfterPowerButtonOpensJarvis() {
         UnlockWatch.arm()
         unlock()
         val started = shadowOf(app).nextStartedActivity
         assertEquals(MainActivity::class.java.name, started.component?.className)
-        assertTrue(started.getBooleanExtra(MainActivity.EXTRA_LISTEN, false))
     }
 
     @Test

@@ -18,7 +18,7 @@ object UnlockWatch {
 
     @Volatile private var listenUntil = 0L
 
-    /** The power button was held on a locked phone: listen once it is unlocked. */
+    /** The power button was held on a locked phone: open Jarvis once it is unlocked. */
     fun arm() { listenUntil = SystemClock.elapsedRealtime() + WINDOW_MS }
 
     fun disarm() { listenUntil = 0L }
@@ -56,7 +56,6 @@ class UnlockRelauncher(private val context: Context) : BroadcastReceiver() {
         context.startActivity(
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                .putExtra(MainActivity.EXTRA_LISTEN, true)
         )
     }
 }
