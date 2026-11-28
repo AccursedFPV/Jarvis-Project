@@ -32,6 +32,10 @@ class AssistService : VoiceInteractionService() {
     }
 }
 
+class AssistSessionService : VoiceInteractionSessionService() {
+    override fun onNewSession(args: Bundle?): VoiceInteractionSession = AssistSession(this)
+}
+
 class AssistSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
