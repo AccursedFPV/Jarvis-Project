@@ -1,0 +1,436 @@
+package com.jarvisproject.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.text.InputType
+import android.text.util.Linkify
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.util.Locale
+
+/**
+ * One dark screen, like the web page: the conversation, a text box, and a big
+ * talk button. Speech goes through the phone's own recognizer; replies are
+ * spoken with the phone's text-to-speech (a better voice comes later).
+ */
+class MainActivity : Activity() {
+
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var prefs: android.content.SharedPreferences
+    private lateinit var log: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var status: TextView
+    private lateinit var input: EditText
+    private lateinit var talk: Button
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private var busy = false
+
+    private val bg = Color.parseColor("#0B0F17")
+    private val panel = Color.parseColor("#121826")
+    private val accent = Color.parseColor("#4DA3FF")
+    private val textColor = Color.parseColor("#E6EAF2")
+    private val dim = Color.parseColor("#8A94A6")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        setContentView(buildLayout())
+        tts = TextToSpeech(this) { code ->
+            ttsReady = code == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.language = Locale.UK
+        }
+        if (server().isBlank() || token().isBlank()) {
+            showSettings(firstRun = true)
+        } else {
+            addMeta("Ask me anything.")
+        }
+    }
+
+    override fun onDestroy() {
+        recognizer?.destroy()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ layout
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radius: Int, stroke: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radius).toFloat()
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+
+    private fun smallButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setTextColor(textColor)
+        textSize = 14f
+        background = rounded(bg, 18, Color.parseColor("#2A3346"))
+        setPadding(dp(14), 0, dp(14), 0)
+        minHeight = dp(36)
+        minimumHeight = dp(36)
+        setOnClickListener { onClick() }
+    }
+
+    private fun buildLayout(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+            fitsSystemWindows = true
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val title = TextView(this).apply {
+            text = "J A R V I S"
+            setTextColor(textColor)
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        status = TextView(this).apply {
+            text = "ready"
+            setTextColor(dim)
+            textSize = 13f
+            setPadding(dp(10), 0, 0, 0)
+        }
+        val spacer = View(this)
+        bar.addView(title)
+        bar.addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        bar.addView(spacer)
+        bar.addView(smallButton("New") { newChat() })
+        bar.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        bar.addView(smallButton("Settings") { showSettings(firstRun = false) })
+        root.addView(bar)
+
+        scroll = ScrollView(this).apply { isFillViewport = true }
+        log = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        scroll.addView(log)
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        input = EditText(this).apply {
+            hint = "Message Jarvis"
+            setHintTextColor(dim)
+            setTextColor(textColor)
+            textSize = 16f
+            background = rounded(panel, 14, Color.parseColor("#2A3346"))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { _, action, event ->
+                val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
+                if (action == EditorInfo.IME_ACTION_SEND || enter) { sendTyped(); true } else false
+            }
+        }
+        val send = Button(this).apply {
+            text = "Send"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = rounded(accent, 14)
+            setOnClickListener { sendTyped() }
+        }
+        row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        row.addView(send, LinearLayout.LayoutParams(dp(80), dp(48)))
+        root.addView(row)
+
+        talk = Button(this).apply {
+            isAllCaps = false
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            background = rounded(accent, 32)
+            setOnClickListener { if (listening) stopListening() else startListening() }
+        }
+        talk.text = "Tap to talk"
+        val talkParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64))
+        talkParams.setMargins(dp(12), dp(4), dp(12), dp(14))
+        root.addView(talk, talkParams)
+        return root
+    }
+
+    private fun bubble(text: String, mine: Boolean) {
+        val view = TextView(this).apply {
+            this.text = text
+            setTextColor(textColor)
+            textSize = 16f
+            setLineSpacing(0f, 1.15f)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = if (mine) rounded(accent, 18) else rounded(panel, 18, Color.parseColor("#232B3B"))
+            setTextIsSelectable(true)
+            if (!mine) {
+                autoLinkMask = Linkify.WEB_URLS
+                setLinkTextColor(Color.parseColor("#8CC4FF"))
+            }
+        }
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        params.gravity = if (mine) Gravity.END else Gravity.START
+        params.setMargins(if (mine) dp(48) else 0, dp(6), if (mine) 0 else dp(48), dp(6))
+        log.addView(view, params)
+        scrollDown()
+    }
+
+    private fun addMeta(text: String) {
+        val view = TextView(this).apply {
+            this.text = text
+            setTextColor(dim)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        log.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        scrollDown()
+    }
+
+    private fun scrollDown() = scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+
+    private fun setStatus(text: String) { status.text = text }
+
+    // ----------------------------------------------------------------- settings
+
+    private fun server(): String = prefs.getString("server", "") ?: ""
+    private fun token(): String = prefs.getString("token", "") ?: ""
+    private fun chatId(): String = prefs.getString("chat", "") ?: ""
+
+    private fun showSettings(firstRun: Boolean) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val help = TextView(this).apply {
+            text = "Paste the address you open Jarvis with in Chrome. If it has ?token= in it, the token is filled in for you."
+            textSize = 14f
+        }
+        val address = EditText(this).apply {
+            hint = "http://100.x.y.z:8787"
+            setText(server())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        val secret = EditText(this).apply {
+            hint = "Server token"
+            setText(token())
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(help)
+        box.addView(address)
+        box.addView(secret)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (firstRun) "Connect to your Jarvis" else "Settings")
+            .setView(box)
+            .setPositiveButton("Save and test", null)
+            .setNegativeButton("Cancel", null)
+            .setCancelable(!firstRun)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val (base, urlToken) = JarvisClient.parseAddress(address.text.toString())
+                val tok = urlToken ?: secret.text.toString().trim()
+                if (base.isBlank() || tok.isBlank()) {
+                    Toast.makeText(this, "Need both the address and the token.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                prefs.edit().putString("server", base).putString("token", tok).apply()
+                dialog.dismiss()
+                testConnection()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun client() = JarvisClient(server(), token())
+
+    private fun testConnection() {
+        setStatus("checking...")
+        Thread {
+            val result = runCatching { client().health() }
+            ui.post {
+                result.onSuccess { h ->
+                    setStatus("ready")
+                    addMeta("Connected: version ${h.optString("version")}, ${h.optString("brain")}")
+                }.onFailure { e ->
+                    setStatus("not connected")
+                    addMeta("Could not reach Jarvis: ${e.message}. Is Tailscale on?")
+                }
+            }
+        }.start()
+    }
+
+    // --------------------------------------------------------------- talking
+
+    private fun sendTyped() {
+        val text = input.text.toString().trim()
+        if (text.isEmpty()) return
+        input.setText("")
+        ask(text)
+    }
+
+    private fun ask(text: String) {
+        if (busy) {
+            Toast.makeText(this, "Still on the last one.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (server().isBlank() || token().isBlank()) { showSettings(firstRun = true); return }
+        tts?.stop()
+        busy = true
+        bubble(text, mine = true)
+        setStatus("thinking...")
+        val started = System.currentTimeMillis()
+        Thread {
+            val result = runCatching { client().ask(text, chatId()) }
+            ui.post {
+                busy = false
+                result.onSuccess { reply ->
+                    if (reply.chatId.isNotBlank()) prefs.edit().putString("chat", reply.chatId).apply()
+                    val seconds = (System.currentTimeMillis() - started) / 1000
+                    addMeta("Worked for ${seconds}s")
+                    val answer = reply.text.ifBlank { "(empty reply)" }
+                    bubble(answer, mine = false)
+                    speak(answer)
+                    setStatus("ready")
+                }.onFailure { e ->
+                    setStatus("error")
+                    addMeta("Failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }.start()
+    }
+
+    private fun newChat() {
+        tts?.stop()
+        Thread {
+            val result = runCatching { client().newChat() }
+            ui.post {
+                log.removeAllViews()
+                result.onSuccess { id ->
+                    prefs.edit().putString("chat", id).apply()
+                    addMeta("Ask me anything.")
+                }.onFailure { e ->
+                    prefs.edit().putString("chat", "").apply()
+                    addMeta("New chat started here, but the server said: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun speak(text: String) {
+        if (!ttsReady) return
+        // Links and markdown read badly out loud.
+        val spoken = text.replace(Regex("https?://\\S+"), "")
+            .replace(Regex("[*_#`>]"), "")
+            .replace("Learned:", ". Learned:")
+        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+    }
+
+    // ---------------------------------------------------------------- listening
+
+    private fun startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            addMeta("This phone has no speech recognizer available.")
+            return
+        }
+        tts?.stop()
+        val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { recognizer = it }
+        rec.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { setStatus("listening...") }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { setStatus("...") }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {
+                val words = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!words.isNullOrBlank()) setStatus(words)
+            }
+            override fun onResults(results: Bundle?) {
+                setListening(false)
+                val words = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (words.isNullOrBlank()) setStatus("ready") else ask(words)
+            }
+            override fun onError(error: Int) {
+                setListening(false)
+                setStatus(
+                    when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "didn't catch that"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "microphone not allowed"
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "speech service offline"
+                        else -> "ready"
+                    }
+                )
+            }
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        }
+        setListening(true)
+        rec.startListening(intent)
+    }
+
+    private fun stopListening() {
+        recognizer?.stopListening()
+        setListening(false)
+    }
+
+    private fun setListening(on: Boolean) {
+        listening = on
+        talk.text = if (on) "Listening... tap to stop" else "Tap to talk"
+        talk.background = rounded(if (on) Color.parseColor("#E5484D") else accent, 32)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startListening()
+            else addMeta("Microphone permission is needed to talk. You can still type.")
+        }
+    }
+
+    companion object {
+        private const val REQ_MIC = 7
+    }
+}
