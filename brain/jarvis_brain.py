@@ -320,6 +320,42 @@ def _install_timing() -> None:
         reply_engine.run_tool_with_retries = timed_tool
 
 
+# Upstream caps each helper step at 1024 tokens, sized for local models that
+# do not reason. GLM-5.3 always reasons first, and a reply cut off at the cap
+# is thrown away ("EMPTY" in the timing log), which sends upstream down a
+# slower fallback path. The cap is a ceiling, not a target, so raising it only
+# costs anything when the model really needed the room.
+_TOKEN_BUDGETS = {
+    "jarvis.reply.planner": ["_PLANNER_TOKEN_BUDGET"],
+    "jarvis.tools.selection": ["_ROUTER_TOKEN_BUDGET"],
+    "jarvis.reply.enrichment": [
+        "_MEMORY_SEARCH_PARAMETER_TOKEN_BUDGET",
+        "_MEMORY_DIGEST_TOKEN_BUDGET",
+        "_TOOL_DIGEST_TOKEN_BUDGET",
+        "_LOOP_DIGEST_TOKEN_BUDGET",
+    ],
+    "jarvis.tools.builtin.weather": ["_PLACE_TOKEN_BUDGET"],
+    "jarvis.memory.conversation": ["_DIARY_SUMMARY_TOKEN_BUDGET"],
+    "jarvis.memory.graph_ops": ["_GRAPH_FACT_TOKEN_BUDGET"],
+}
+
+
+def _raise_token_budgets() -> None:
+    import importlib
+
+    floor = int(_setting("JARVIS_BRAIN_TOKEN_BUDGET", default="4096") or 4096)
+    for module_name, names in _TOKEN_BUDGETS.items():
+        try:
+            module = importlib.import_module(module_name)
+        except Exception as exc:
+            sys.stderr.write("token budget: %s not loaded: %s\n" % (module_name, type(exc).__name__))
+            continue
+        for name in names:
+            value = getattr(module, name, None)
+            if isinstance(value, int) and value < floor:
+                setattr(module, name, floor)
+
+
 class Brain:
     """One question at a time through upstream's reply engine."""
 
@@ -359,6 +395,10 @@ class Brain:
                 self.search = "exa"
         except Exception as exc:
             sys.stderr.write("exa search not installed: %s: %s\n" % (type(exc).__name__, exc))
+        try:
+            _raise_token_budgets()
+        except Exception as exc:
+            sys.stderr.write("token budgets not raised: %s: %s\n" % (type(exc).__name__, exc))
         try:
             _install_timing()
         except Exception as exc:
