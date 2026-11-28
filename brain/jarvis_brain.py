@@ -97,7 +97,8 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             "db_path": str(path.parent / "jarvis.db"),
             "tts_enabled": False,
             "dictation_enabled": False,
-            "location_enabled": False,
+            # Only with a fixed place: the IP lookup would find the data centre.
+            "location_enabled": bool(_setting("JARVIS_LOCATION")),
             "background_tasks_enabled": False,
             "document_search_enabled": False,
             # A cheap endpoint will not answer /embeddings; fail that fast
@@ -324,6 +325,96 @@ def _install_timing() -> None:
         reply_engine.run_tool_with_retries = timed_tool
 
 
+def _geocode_place(place: str) -> Dict[str, Any]:
+    """Turn "City, Region, Country" into upstream's location dict.
+
+    Uses the Open-Meteo geocoder upstream's weather tool already calls. It
+    matches on the city name only, so the rest of the text picks between
+    same-named places (Springfield, Illinois vs Springfield, Missouri).
+    """
+    import requests
+
+    parts = [p.strip() for p in place.split(",") if p.strip()]
+    if not parts:
+        return {}
+    resp = requests.get(
+        "https://geocoding-api.open-meteo.com/v1/search",
+        params={"name": parts[0], "count": 20, "language": "en", "format": "json"},
+        timeout=10,
+    )
+    resp.raise_for_status()
+    results = resp.json().get("results") or []
+    if not results:
+        return {}
+    hints = [p.lower() for p in parts[1:]]
+
+    def score(item: Dict[str, Any]) -> int:
+        fields = [
+            str(item.get(key) or "").lower()
+            for key in ("admin1", "admin2", "country", "country_code")
+        ]
+        return sum(1 for hint in hints if any(hint == f or hint in f for f in fields if f))
+
+    best = max(results, key=score)  # ties keep the geocoder's own ranking
+    info = {
+        "city": best.get("name"),
+        "region": best.get("admin1"),
+        "country": best.get("country"),
+        "country_code": best.get("country_code"),
+        "latitude": best.get("latitude"),
+        "longitude": best.get("longitude"),
+        "timezone": best.get("timezone"),
+    }
+    return {k: v for k, v in info.items() if v not in (None, "")}
+
+
+def _install_fixed_location() -> str:
+    """Use JARVIS_LOCATION instead of upstream's IP lookup.
+
+    Upstream finds the user by geolocating this machine's IP, which on the
+    VPS is the data centre. With JARVIS_LOCATION set, every caller (weather,
+    the local time in the prompt, the time tool) gets that place instead.
+    The lookup is cached next to upstream's config so a restart needs no
+    network unless the setting changed. Returns what /health should show.
+    """
+    place = _setting("JARVIS_LOCATION")
+    if not place:
+        return "off (set JARVIS_LOCATION)"
+    cache = _home() / "upstream" / "location.json"
+    info: Dict[str, Any] = {}
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and saved.get("query") == place:
+            info = saved.get("info") or {}
+    except (OSError, ValueError):
+        pass
+    if not info:
+        info = _geocode_place(place)
+        if not info:
+            sys.stderr.write("JARVIS_LOCATION %r was not found by the geocoder\n" % place)
+            return "not found: %s" % place
+        try:
+            cache.write_text(json.dumps({"query": place, "info": info}), encoding="utf-8")
+        except OSError:
+            pass
+
+    from jarvis.utils import location as upstream_location
+
+    def fixed_location_info(*_args: Any, **_kwargs: Any) -> Dict[str, Any]:
+        return dict(info)
+
+    upstream_location.get_location_info = fixed_location_info
+    try:
+        # The weather tool imported the function by name; patch its copy too.
+        from jarvis.tools.builtin import weather
+
+        weather.get_location_info = fixed_location_info
+    except Exception:
+        pass
+    shown = ", ".join(str(info[k]) for k in ("city", "region", "country") if info.get(k))
+    return "%s (%s)" % (shown, info.get("timezone", "no timezone"))
+
+
 # Upstream caps each helper step at 1024 tokens, sized for local models that
 # do not reason. GLM-5.3 always reasons first, and a reply cut off at the cap
 # is thrown away ("EMPTY" in the timing log), which sends upstream down a
@@ -399,6 +490,12 @@ class Brain:
                 self.search = "exa"
         except Exception as exc:
             sys.stderr.write("exa search not installed: %s: %s\n" % (type(exc).__name__, exc))
+        self.location = "off"
+        try:
+            self.location = _install_fixed_location()
+        except Exception as exc:
+            self.location = "error: %s" % type(exc).__name__
+            sys.stderr.write("location not installed: %s: %s\n" % (type(exc).__name__, exc))
         try:
             _raise_token_budgets()
         except Exception as exc:
@@ -436,6 +533,7 @@ class Brain:
             home=str(path.parent),
             tools=self.tools,
             search=self.search,
+            location=self.location,
         )
         return True
 

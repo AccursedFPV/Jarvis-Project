@@ -182,6 +182,16 @@ def main() -> int:
     restart_and_wait(token)
     health = request("GET", "/health", token, timeout=10)
     print("== version %s, model %s, brain %s" % (health.get("version"), health.get("model"), health.get("brain")))
+    try:
+        # The brain starts on the first message; ask once so /health has it.
+        weather = request("POST", "/chat", token, {"message": "what's the weather like right now", "chat": ""})
+        health = request("GET", "/health", token, timeout=10)
+        print("== location %s, search %s" % (health.get("location"), health.get("search")))
+        print("== weather: %s" % " ".join(str(weather.get("reply", "")).split())[:160])
+        if weather.get("chat"):
+            request("DELETE", "/chats/" + weather["chat"], token, timeout=10)
+    except Exception as exc:
+        print("== location check failed: %s" % type(exc).__name__)
 
     a = run_round("A: fast model = %s (current)" % current_fast, token)
     if not args.compare:
