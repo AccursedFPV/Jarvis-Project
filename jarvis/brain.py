@@ -182,6 +182,13 @@ class UpstreamBrain:
             if line:
                 self._stderr.append(line)
                 del self._stderr[:-60]
+                # Pass it on to the service log too: upstream reports memory
+                # and tool failures only here, and they used to vanish.
+                try:
+                    sys.stderr.write("brain: %s\n" % line)
+                    sys.stderr.flush()
+                except Exception:
+                    pass
 
     def _error(self, message: str) -> None:
         detail = ""
