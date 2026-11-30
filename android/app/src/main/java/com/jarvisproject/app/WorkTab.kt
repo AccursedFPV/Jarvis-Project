@@ -42,6 +42,8 @@ class WorkTab(
     private var week = "today"
     private var data: JSONObject? = null
     private var loading = false
+    // A week asked for while another was loading: shown next, not dropped.
+    private var queued: String? = null
 
     private lateinit var header: TextView
     private lateinit var summary: TextView
@@ -145,13 +147,22 @@ class WorkTab(
     // ------------------------------------------------------------------ data
 
     fun load(target: String = week) {
-        if (loading) return
+        if (loading) {
+            queued = target
+            return
+        }
         loading = true
         if (::summary.isInitialized && data == null) summary.text = "loading..."
         Thread {
             val result = runCatching { client().timelog(target) }
             ui.post {
                 loading = false
+                val next = queued
+                queued = null
+                if (next != null && next != target) {
+                    load(next)
+                    return@post
+                }
                 result.onSuccess { show(it) }
                     .onFailure { summary.text = "Could not load the time log: ${it.message}" }
             }
@@ -159,9 +170,11 @@ class WorkTab(
     }
 
     private fun shift(weeks: Int) {
-        val start = data?.optString("week_start") ?: return
+        // Step from the week last asked for, so three quick taps go back three weeks.
+        val from = queued ?: week.takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) }
+            ?: data?.optString("week_start") ?: return
         val cal = Calendar.getInstance()
-        cal.time = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(start) ?: return
+        cal.time = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(from) ?: return
         cal.add(Calendar.DAY_OF_MONTH, 7 * weeks)
         week = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
         load(week)
@@ -329,7 +342,15 @@ class WorkTab(
                 }
                 save(body, "Saved ${d.optString("label")}")
             }
-            .setNeutralButton("Delete day") { _, _ ->
+            .setNeutralButton("Delete day") { _, _ -> confirmDelete(d) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmDelete(d: JSONObject) {
+        AlertDialog.Builder(activity)
+            .setMessage("Delete everything for ${d.optString("label")}?")
+            .setPositiveButton("Delete") { _, _ ->
                 Thread {
                     val result = runCatching { client().deleteDay(d.optString("date")) }
                     ui.post {
@@ -338,7 +359,7 @@ class WorkTab(
                     }
                 }.start()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Keep", null)
             .show()
     }
 }

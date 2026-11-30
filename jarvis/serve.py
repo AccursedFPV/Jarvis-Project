@@ -1249,6 +1249,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, week_data(log, (query.get("week") or ["today"])[0]))
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
+            except Exception as exc:  # answer, never drop the phone's connection
+                self._json(500, {"error": self._failure("time log", exc)})
             return
         if parts.path == "/manifest.webmanifest":
             self._send(200, MANIFEST, "application/manifest+json; charset=utf-8")
@@ -1323,6 +1325,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, week_data(log, day.isoformat()))
             except (ValueError, json.JSONDecodeError) as exc:
                 self._json(400, {"error": str(exc)})
+            except Exception as exc:  # answer, never drop the phone's connection
+                self._json(500, {"error": self._failure("time log", exc)})
             return
 
         if parts.path == "/speak":
@@ -1526,6 +1530,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, week_data(log, day.isoformat()))
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
+            except Exception as exc:  # answer, never drop the phone's connection
+                self._json(500, {"error": self._failure("time log", exc)})
             return
         if parts.path.startswith("/chats/"):
             if self.server.chats.delete(parts.path.split("/", 2)[2]):

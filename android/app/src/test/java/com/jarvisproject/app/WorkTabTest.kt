@@ -132,4 +132,30 @@ class WorkTabTest {
         button(root, "<").performClick()
         waitFor("last week") { requests.any { it.first.startsWith("GET /timelog?week=2026-11-23") } }
     }
+
+    @Test
+    fun quickArrowTapsAddUpInsteadOfBeingDropped() {
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = screen.findViewById<View>(android.R.id.content)
+        button(root, "Work").performClick()
+        waitFor("the week") { texts(root).any { it == "Week of Nov 30 to Dec 4" } }
+        requests.clear()
+        repeat(3) { button(root, "<").performClick() }   // faster than the server answers
+        waitFor("three weeks back") { requests.any { it.first.startsWith("GET /timelog?week=2026-11-09") } }
+    }
+
+    @Test
+    fun deletingADayAsksFirst() {
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = screen.findViewById<View>(android.R.id.content)
+        button(root, "Work").performClick()
+        waitFor("the week") { texts(root).any { it == "Week of Nov 30 to Dec 4" } }
+        all(root).first { (it as? TextView)?.text?.toString()?.startsWith("TUE NOV 24") == true }.let { (it.parent.parent as View).performClick() }
+        (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        val confirm = ShadowDialog.getLatestDialog() as AlertDialog
+        assertTrue(requests.none { it.first.startsWith("DELETE") })
+        confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        waitFor("the delete") { requests.any { it.first == "DELETE /timelog/2026-11-24" } }
+    }
 }

@@ -12,9 +12,11 @@ arithmetic never depends on the model. Rules (defaults, changeable):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -121,68 +123,109 @@ class TimeLog:
         self._today = today
         self.days: Dict[str, Dict[str, Any]] = {}
         self.settings: Dict[str, Any] = dict(DEFAULTS)
+        self._load()
+
+    def _load(self) -> None:
+        """Read the log. A file that exists but cannot be read is an error, never
+        an empty log: saving over it would wipe every punch."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.days = dict(data.get("days") or {})
-            self.settings.update(data.get("settings") or {})
-        except (OSError, ValueError):
-            pass
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        try:
+            data = json.loads(raw)
+            days = dict(data.get("days") or {})
+            settings = dict(DEFAULTS)
+            settings.update(data.get("settings") or {})
+        except (ValueError, AttributeError, TypeError):
+            raise ValueError("the time log file %s is damaged; the last good copy is %s.bak"
+                             % (self.path, self.path.name))
+        self.days, self.settings = days, settings
+
+    @contextlib.contextmanager
+    def _locked(self) -> Any:
+        """One writer at a time, across the server and the tool process, and
+        always on the latest copy of the log."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(self.path) + ".lock", "a") as handle:
+            try:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            except ImportError:  # not on Linux: a single process is fine
+                pass
+            self._load()
+            yield
 
     def today(self) -> date:
         return self._today or local_today(self.path.parent)
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"days": self.days, "settings": self.settings}, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.path)
+        text = json.dumps({"days": self.days, "settings": self.settings}, indent=2, sort_keys=True)
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".timelog-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(text)
+                out.flush()
+                os.fsync(out.fileno())
+            if self.path.exists():
+                # Keep the previous good log next to it.
+                with contextlib.suppress(OSError):
+                    os.replace(str(self.path), str(self.path) + ".bak")
+            os.replace(tmp, str(self.path))
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
 
     # ------------------------------------------------------------------ write
 
     def record(self, day: str, holiday: Optional[bool] = None, note: Optional[str] = None, **times: Optional[str]) -> date:
-        d = parse_day(day, self.today())
-        entry = dict(self.days.get(d.isoformat()) or {})
-        for field in FIELDS:
-            value = times.get(field)
-            if value is None or str(value).strip() == "":
-                continue
-            if str(value).strip().lower() in ("-", "none", "clear"):
-                entry.pop(field, None)
-            else:
-                entry[field] = parse_time(str(value))
-        if holiday is not None:
-            if holiday:
-                entry = {"holiday": True}
-            else:
-                entry.pop("holiday", None)
-        if note is not None:
-            entry["note"] = str(note)[:120]
-        self.days[d.isoformat()] = entry
-        self._save()
-        return d
+        with self._locked():
+            d = parse_day(day, self.today())
+            entry = dict(self.days.get(d.isoformat()) or {})
+            for field in FIELDS:
+                value = times.get(field)
+                if value is None or str(value).strip() == "":
+                    continue
+                if str(value).strip().lower() in ("-", "none", "clear"):
+                    entry.pop(field, None)
+                else:
+                    entry[field] = parse_time(str(value))
+            if holiday is not None:
+                if holiday:
+                    entry = {"holiday": True}
+                else:
+                    entry.pop("holiday", None)
+            if note is not None:
+                entry["note"] = str(note)[:120]
+            self.days[d.isoformat()] = entry
+            self._save()
+            return d
 
     def delete(self, day: str) -> date:
-        d = parse_day(day, self.today())
-        self.days.pop(d.isoformat(), None)
-        self._save()
-        return d
+        with self._locked():
+            d = parse_day(day, self.today())
+            self.days.pop(d.isoformat(), None)
+            self._save()
+            return d
 
     def configure(self, **values: Any) -> None:
-        for key, value in values.items():
-            if value is None or key not in DEFAULTS:
-                continue
-            if key == "pay_period_start":
-                value = parse_day(str(value), self.today()).isoformat()
-            elif key == "earliest_clock_out":
-                value = fmt_24(parse_time(str(value)))
-            elif key in ("daily_hours",):
-                value = float(value)
-            else:
-                value = int(value)
-            self.settings[key] = value
-        self._save()
+        with self._locked():
+            for key, value in values.items():
+                if value is None or key not in DEFAULTS:
+                    continue
+                if key == "pay_period_start":
+                    value = parse_day(str(value), self.today()).isoformat()
+                elif key == "earliest_clock_out":
+                    value = fmt_24(parse_time(str(value)))
+                elif key in ("daily_hours",):
+                    value = float(value)
+                else:
+                    value = int(value)
+                self.settings[key] = value
+            self._save()
 
-    # ------------------------------------------------------------------- read
+        # ------------------------------------------------------------------- read
 
     def worked(self, entry: Dict[str, Any]) -> Tuple[int, bool]:
         """(minutes worked, finished?) for one day."""
