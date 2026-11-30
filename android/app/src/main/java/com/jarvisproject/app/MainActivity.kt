@@ -96,7 +96,7 @@ class MainActivity : Activity() {
         if (server().isBlank() || token().isBlank()) {
             showSettings(firstRun = true)
         } else {
-            addMeta("Ask me anything.")
+            loadHistory()
             refreshServerVoices()
         }
     }
@@ -612,18 +612,114 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** New: a fresh topic for Jarvis. Everything said before stays on screen. */
     private fun newChat() {
         stopSpeaking()
         Thread {
             val result = runCatching { client().newChat() }
             ui.post {
-                log.removeAllViews()
                 result.onSuccess { id ->
                     prefs.edit().putString("chat", id).apply()
-                    addMeta("Ask me anything.")
+                    divider("New conversation  ·  " + whenLabel(System.currentTimeMillis() / 1000.0))
                 }.onFailure { e ->
                     prefs.edit().putString("chat", "").apply()
-                    addMeta("New chat started here, but the server said: ${e.message}")
+                    addMeta("New conversation started here, but the server said: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    // ----------------------------------------------------------------- history
+    // Every message ever sent, from every conversation, as one scroll.
+
+    private var historyCursor = ""
+    private var earlierButton: Button? = null
+
+    private fun whenLabel(epochSeconds: Double): String =
+        java.text.SimpleDateFormat("EEE MMM d  ·  h:mm a", java.util.Locale.US).format(java.util.Date((epochSeconds * 1000).toLong()))
+
+    private fun divider(text: String, at: Int = -1) {
+        val view = TextView(this).apply {
+            this.text = text
+            setTextColor(dim)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, dp(6))
+        }
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        if (at >= 0) log.addView(view, at, params) else { log.addView(view, params); scrollDown() }
+    }
+
+    /** The views for one page of history, oldest first. */
+    private fun historyViews(messages: org.json.JSONArray): List<View> {
+        val before = log.childCount
+        for (i in 0 until messages.length()) {
+            val m = messages.getJSONObject(i)
+            if (m.optBoolean("first_in_chat")) divider(whenLabel(m.optDouble("chat_started", m.optDouble("at"))))
+            val files = m.optJSONArray("files")
+            val names = (0 until (files?.length() ?: 0)).joinToString("") { "\n[file] " + files!!.getString(it) }
+            bubble(m.optString("text") + names, mine = m.optString("role") == "user")
+        }
+        // Take them back out so the caller decides where they go.
+        val added = (before until log.childCount).map { log.getChildAt(it) }
+        for (v in added) log.removeView(v)
+        return added
+    }
+
+    private fun loadHistory() {
+        Thread {
+            val result = runCatching { client().history() }
+            ui.post {
+                log.removeAllViews()
+                result.onSuccess { page ->
+                    val messages = page.optJSONArray("messages") ?: org.json.JSONArray()
+                    if (messages.length() == 0) {
+                        addMeta("Ask me anything.")
+                        return@onSuccess
+                    }
+                    historyCursor = page.optString("cursor")
+                    if (page.optBoolean("more")) showEarlierButton()
+                    for (v in historyViews(messages)) log.addView(v)
+                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                }.onFailure {
+                    addMeta("Ask me anything.  (Could not load earlier messages: ${it.message})")
+                }
+            }
+        }.start()
+    }
+
+    private fun showEarlierButton() {
+        val button = smallButton("Load earlier messages") { loadEarlier() }
+        earlierButton = button
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36))
+        params.gravity = Gravity.CENTER_HORIZONTAL
+        params.setMargins(0, dp(4), 0, dp(4))
+        log.addView(button, 0, params)
+    }
+
+    private fun loadEarlier() {
+        val button = earlierButton ?: return
+        if (historyCursor.isEmpty()) return
+        button.isEnabled = false
+        button.text = "Loading..."
+        Thread {
+            val result = runCatching { client().history(historyCursor) }
+            ui.post {
+                result.onSuccess { page ->
+                    // Keep what is on screen where it is while older messages go above it.
+                    val heightBefore = log.height
+                    val scrollBefore = scroll.scrollY
+                    log.removeView(button)
+                    earlierButton = null
+                    val views = historyViews(page.optJSONArray("messages") ?: org.json.JSONArray())
+                    for ((i, v) in views.withIndex()) log.addView(v, i)
+                    historyCursor = page.optString("cursor")
+                    if (page.optBoolean("more")) showEarlierButton()
+                    log.post { scroll.scrollTo(0, scrollBefore + (log.height - heightBefore)) }
+                }.onFailure {
+                    button.isEnabled = true
+                    button.text = "Load earlier messages"
+                    Toast.makeText(this, "Could not load: ${it.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }.start()

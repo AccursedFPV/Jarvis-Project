@@ -77,6 +77,10 @@ class JarvisClient(private val baseUrl: String, private val token: String) {
     /** Start a fresh conversation, for the server and for the brain. */
     fun newChat(): String = request("POST", "/chats", JSONObject()).optString("id", "")
 
+    /** Every message from every chat as one timeline: the page before [before] ("" = newest). */
+    fun history(before: String = "", limit: Int = 60): JSONObject =
+        request("GET", "/history?limit=$limit" + (if (before.isNotEmpty()) "&before=" + Uri.encode(before) else ""), null, readTimeoutMs = 30_000)
+
     /** One work week of the time log (any day in it, or "today"). */
     fun timelog(week: String = "today"): JSONObject = request("GET", "/timelog?week=" + Uri.encode(week), null, readTimeoutMs = 20_000)
 
