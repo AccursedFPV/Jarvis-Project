@@ -25,6 +25,19 @@ def emit(payload):
     PROTOCOL.flush()
 
 
+def trim(audio, rate, keep=0.05, threshold=0.01):
+    """Cut silence at both ends down to ``keep`` seconds. The phone plays the
+    pieces of a reply back to back, so each piece's own lead-in and tail
+    (~0.1-0.15 s) added up to an audible pause at every join."""
+    import numpy
+
+    loud = numpy.nonzero(numpy.abs(audio) > threshold)[0]
+    if len(loud) == 0:
+        return audio
+    pad = int(keep * rate)
+    return audio[max(0, loud[0] - pad): min(len(audio), loud[-1] + pad)]
+
+
 def main() -> int:
     model_dir = os.environ.get("JARVIS_TTS_MODEL_DIR", "/opt/jarvis-tts/models")
     try:
@@ -47,6 +60,7 @@ def main() -> int:
             speed = min(1.5, max(0.6, float(req.get("speed") or 1.0)))
             lang = "en-gb" if voice.startswith("b") else "en-us"
             audio, rate = kokoro.create(text or ".", voice=voice, speed=speed, lang=lang)
+            audio = trim(audio, rate)
             soundfile.write(str(req["out"]), audio, rate, subtype="PCM_16")
             emit({"ok": True, "seconds": round(len(audio) / rate, 2)})
         except Exception as exc:

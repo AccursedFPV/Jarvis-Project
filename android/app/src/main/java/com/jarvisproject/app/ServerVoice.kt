@@ -123,13 +123,13 @@ class ServerVoice(
     companion object {
         private val END = Any()
 
-        // The VPS voices at only ~1.2x real time (measured on the phone's
-        // server), so the next piece is ready in time only if it is at most
-        // about that much longer than the one playing.
-        private const val FIRST = 110
-        private const val MIN = 90
-        private const val MAX = 320
-        private const val GROWTH = 1.15
+        // The VPS (CPX22) voices at ~4x real time, measured: the next piece is
+        // ready in time if it is at most a few times longer than the one
+        // playing. A short first piece makes speech start sooner.
+        private const val FIRST = 60
+        private const val MIN = 60
+        private const val MAX = 360
+        private const val GROWTH = 2.0
 
         /** The 16-bit PCM inside a WAV file (what the server's /speak returns). */
         internal fun wav(bytes: ByteArray): Pcm {
@@ -154,9 +154,9 @@ class ServerVoice(
         }
 
         /**
-         * Sentences grouped into pieces that grow slowly: the first at most ~110
-         * characters, each next one at most ~1.15x the previous (at least 90),
-         * up to 320. Long sentences are split at commas.
+         * Sentences grouped into pieces that grow: the first at most ~60
+         * characters (cut at a comma if need be) so speech starts fast, each
+         * next one at most ~2x the previous (at least 60), up to 360.
          */
         fun pieces(text: String): List<String> {
             val clean = text.replace(Regex("https?://\\S+"), "")

@@ -135,7 +135,7 @@ class AttachAndVoiceTest {
         val pieces = ServerVoice.pieces(text)
         for (i in 1 until pieces.size) {
             assertTrue("piece $i (${pieces[i].length}) after ${pieces[i - 1].length}: $pieces",
-                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
+                pieces[i].length <= maxOf(60, (pieces[i - 1].length * 2.0).toInt()) + 1)
         }
         assertEquals(text.replace(Regex("\\s+"), " ").trim(), pieces.joinToString(" "))
     }
@@ -170,10 +170,10 @@ class AttachAndVoiceTest {
             "Khufu then built the Great Pyramid at Giza around 2560 BC \u2014 the last of the Seven Wonders of the " +
             "Ancient World still standing, and notably the oldest of the seven by some 2,000 years."
         val pieces = ServerVoice.pieces(text)
-        assertTrue(pieces.first().length <= 110)
+        assertTrue(pieces.first().length <= 60)
         for (i in 1 until pieces.size) {
             assertTrue("piece $i (${pieces[i].length}) after ${pieces[i - 1].length}: $pieces",
-                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
+                pieces[i].length <= maxOf(60, (pieces[i - 1].length * 2.0).toInt()) + 1)
         }
         assertEquals(text.replace(Regex("\\s+"), " ").trim(), pieces.joinToString(" "))
     }
@@ -183,14 +183,14 @@ class AttachAndVoiceTest {
         val text = "First sentence here. " + "This is a much longer sentence that goes on for a while. ".repeat(12) +
             "See https://example.com/page for more."
         val pieces = ServerVoice.pieces(text)
-        assertTrue("first piece is short so speech starts fast", pieces.first().length <= 110)
-        assertTrue(pieces.first().startsWith("First sentence here."))
+        assertTrue("first piece is short so speech starts fast", pieces.first().length <= 60)
+        assertTrue(pieces.first(), "First sentence here.".startsWith(pieces.first()) || pieces.first().startsWith("First sentence here."))
         assertTrue(pieces.size > 2)
         assertTrue(pieces.all { it.length <= 400 })
-        // Each piece only a little longer than the last, so the slow VPS has it ready in time.
+        // Each piece at most about twice the last, so the VPS has it ready in time.
         for (i in 1 until pieces.size) {
             assertTrue("piece $i: ${pieces[i].length} after ${pieces[i - 1].length}",
-                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
+                pieces[i].length <= maxOf(60, (pieces[i - 1].length * 2.0).toInt()) + 1)
         }
         assertTrue(pieces.none { it.contains("http") })
     }
