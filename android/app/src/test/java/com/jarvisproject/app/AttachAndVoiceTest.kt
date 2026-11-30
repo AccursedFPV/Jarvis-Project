@@ -141,6 +141,44 @@ class AttachAndVoiceTest {
     }
 
     @Test
+    fun stopSilencesTheVoiceInsteadOfGoingToJarvis() {
+        val screen = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = screen.findViewById<View>(android.R.id.content)
+        val box = views(root).first { it is android.widget.EditText } as android.widget.EditText
+        val send = views(root).first { (it as? Button)?.text == "Send" }
+        for (word in listOf("Stop", "be quiet please", "Jarvis, stop talking.")) {
+            box.setText(word)
+            send.performClick()
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(300)
+        assertTrue(hits.toString(), hits.none { it.startsWith("/chat") })
+        assertEquals(3, views(root).count { (it as? TextView)?.text?.toString() == "Voice stopped." })
+
+        box.setText("stop the timer at 5")   // a real request that starts with "stop"
+        send.performClick()
+        waitFor("that one to go to Jarvis") { hits.any { it.startsWith("/chat") } }
+    }
+
+    @Test
+    fun theUsersPyramidsReplyHasNoOversizedPiece() {
+        val text = "Egypt's pyramids began around 2630 BC, when King Djoser's architect Imhotep stacked six " +
+            "bench-shaped mastabas of decreasing size at Saqqara to create the Step Pyramid \u2014 the world's " +
+            "oldest monumental dressed-stone structure. The smooth-sided form arrived through trial and error " +
+            "under Snefru: his Bent Pyramid at Dahshur visibly changes angle halfway up, likely a mid-construction " +
+            "stability fix, which makes it the rare monument that displays its own design revision. Snefru's son " +
+            "Khufu then built the Great Pyramid at Giza around 2560 BC \u2014 the last of the Seven Wonders of the " +
+            "Ancient World still standing, and notably the oldest of the seven by some 2,000 years."
+        val pieces = ServerVoice.pieces(text)
+        assertTrue(pieces.first().length <= 110)
+        for (i in 1 until pieces.size) {
+            assertTrue("piece $i (${pieces[i].length}) after ${pieces[i - 1].length}: $pieces",
+                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
+        }
+        assertEquals(text.replace(Regex("\\s+"), " ").trim(), pieces.joinToString(" "))
+    }
+
+    @Test
     fun longRepliesAreSpokenInShortPieces() {
         val text = "First sentence here. " + "This is a much longer sentence that goes on for a while. ".repeat(12) +
             "See https://example.com/page for more."

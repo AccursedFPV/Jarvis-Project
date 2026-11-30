@@ -559,7 +559,15 @@ class MainActivity : Activity() {
         ask(text)
     }
 
+    /** "Stop", "quiet", "stop talking"...: silence the voice here, don't send it to Jarvis. */
+    private fun isHush(text: String): Boolean = HUSH.matches(text.trim().lowercase())
+
     private fun ask(typed: String) {
+        if (pending.isEmpty() && isHush(typed)) {
+            stopSpeaking()
+            addMeta("Voice stopped.")
+            return
+        }
         if (isLocked()) {
             lockCover.visibility = View.VISIBLE
             return
@@ -925,5 +933,9 @@ class MainActivity : Activity() {
         private const val REQ_PHOTOS = 12
         private const val REQ_FILES = 13
         private const val SERVER_PREFIX = "server:"
+        private val HUSH = Regex(
+            "^(jarvis[, ]+)?(stop( talking| speaking| it| that)?|quiet|be quiet|shut up|shush|hush|silence|" +
+                "enough|that's enough|thats enough|ok stop|okay stop)( please)?[.!]*$"
+        )
     }
 }
