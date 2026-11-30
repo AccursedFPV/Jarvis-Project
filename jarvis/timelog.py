@@ -300,5 +300,67 @@ class TimeLog:
         return "\n".join(out)
 
 
+def week_data(log: "TimeLog", day: str = "today") -> Dict[str, Any]:
+    """One work week as plain data for the phone app's Work tab."""
+    today = log.today()
+    d = parse_day(day, today)
+    monday = d - timedelta(days=d.weekday())
+    p_start, p_end = log.period_bounds(d)
+    target = int(float(log.settings["daily_hours"]) * 60)
+    earliest = parse_time(log.settings["earliest_clock_out"])
+
+    def label(x: date) -> str:
+        return x.strftime("%a %b ") + str(x.day)
+
+    days = []
+    week_total = 0
+    notes: List[str] = []
+    for i in range(7):
+        cur = monday + timedelta(days=i)
+        entry = log.days.get(cur.isoformat()) or {}
+        if i >= 5 and not entry:
+            continue  # weekends only when worked
+        minutes, done = log.worked(entry)
+        week_total += minutes
+        suggested = log.suggested_out(entry)
+        nxt = None
+        if cur == today and not entry.get("holiday"):
+            nxt = next((f for f in FIELDS if entry.get(f) is None), None)
+        if entry.get("clock_out") is not None and not entry.get("holiday"):
+            if minutes != target:
+                diff = minutes - target
+                notes.append("%s is %s %s 8 hours" % (label(cur), fmt_hours(abs(diff)), "over" if diff > 0 else "short of"))
+            if entry["clock_out"] < earliest:
+                notes.append("%s clocked out before %s" % (label(cur), fmt_time(earliest)))
+        days.append({
+            "date": cur.isoformat(),
+            "label": label(cur),
+            "today": cur == today,
+            "holiday": bool(entry.get("holiday")),
+            "empty": not entry,
+            **{f: (fmt_time(entry[f]) if entry.get(f) is not None else None) for f in FIELDS},
+            "worked_minutes": minutes,
+            "worked": fmt_hours(minutes) if (done or minutes) else "",
+            "done": done,
+            "suggested_out": fmt_time(suggested) if suggested is not None else None,
+            "next": nxt,
+            "note": entry.get("note") or "",
+        })
+    period_total = sum(log.worked(e)[0] for k, e in log.days.items() if p_start <= date.fromisoformat(k) <= p_end)
+    last_friday = p_end - timedelta(days=max(0, p_end.weekday() - 4))
+    return {
+        "week_start": monday.isoformat(),
+        "title": "Week of %s to %s" % (label(monday)[4:], label(monday + timedelta(days=4))[4:]),
+        "today": today.isoformat(),
+        "days": days,
+        "week_total": fmt_hours(week_total),
+        "period": "%s to %s" % (label(p_start)[4:], label(last_friday)[4:]),
+        "period_total": fmt_hours(period_total),
+        "daily_hours": fmt_hours(target),
+        "earliest_clock_out": fmt_time(earliest),
+        "notes": notes,
+    }
+
+
 def fmt_24(minutes: int) -> str:
     return "%02d:%02d" % divmod(minutes, 60)

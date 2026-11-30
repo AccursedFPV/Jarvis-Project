@@ -1238,6 +1238,18 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if parts.path == "/timelog":
+            if not self._authorised(query):
+                self._json(401, {"error": "unauthorised"})
+                return
+            from .timelog import TimeLog, week_data
+
+            try:
+                log = TimeLog(state_dir() / "timelog.json")
+                self._json(200, week_data(log, (query.get("week") or ["today"])[0]))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            return
         if parts.path == "/manifest.webmanifest":
             self._send(200, MANIFEST, "application/manifest+json; charset=utf-8")
             return
@@ -1291,6 +1303,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         # Take the body off the connection now, whether this path uses it or not.
         self._body()
+
+        if parts.path == "/timelog":
+            # Save or change one day: {"date": "2026-11-30", "clock_in": "8:50 AM", ...,
+            # "holiday": true/false}. Missing fields are kept; "-" clears one.
+            from .timelog import TimeLog, week_data
+
+            try:
+                payload = json.loads(self._body().decode("utf-8", "replace") or "{}")
+                if not isinstance(payload, dict) or not payload.get("date"):
+                    raise ValueError("a date is required")
+                log = TimeLog(state_dir() / "timelog.json")
+                day = log.record(
+                    str(payload["date"]),
+                    holiday=payload.get("holiday") if isinstance(payload.get("holiday"), bool) else None,
+                    note=payload.get("note") if isinstance(payload.get("note"), str) else None,
+                    **{f: payload.get(f) for f in ("clock_in", "lunch_out", "lunch_in", "clock_out")},
+                )
+                self._json(200, week_data(log, day.isoformat()))
+            except (ValueError, json.JSONDecodeError) as exc:
+                self._json(400, {"error": str(exc)})
+            return
 
         if parts.path == "/speak":
             # The reply read out by the server's voice, as a WAV file.
@@ -1484,6 +1517,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(401, {"error": "unauthorised - send Authorization: Bearer <token>"})
             return
         self._body()
+        if parts.path.startswith("/timelog/"):
+            from .timelog import TimeLog, week_data
+
+            try:
+                log = TimeLog(state_dir() / "timelog.json")
+                day = log.delete(parts.path[len("/timelog/"):])
+                self._json(200, week_data(log, day.isoformat()))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            return
         if parts.path.startswith("/chats/"):
             if self.server.chats.delete(parts.path.split("/", 2)[2]):
                 self._json(200, {"deleted": True})
