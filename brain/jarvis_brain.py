@@ -255,6 +255,47 @@ def _install_exa_search() -> bool:
     return True
 
 
+_UPSTREAM_FAILED = "Sorry, I had trouble processing that. Could you try again?"
+
+
+def _explain_model_failure(cfg: Any) -> Optional[str]:
+    """One tiny request to the model; turn a provider error into plain words."""
+    import urllib.error
+    import urllib.request
+
+    url = str(getattr(cfg, "llm_base_url", "") or "").rstrip("/") + "/chat/completions"
+    body = json.dumps({"model": cfg.llm_chat_model, "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8")
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + str(getattr(cfg, "llm_api_key", "") or "local"),
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15):
+            return None  # the model answers now: a passing hiccup, keep upstream's words
+    except urllib.error.HTTPError as exc:
+        status, detail = exc.code, exc.read().decode("utf-8", "replace")[:400]
+    except Exception as exc:
+        return ("I could not reach the model provider just now (%s). Check the server's "
+                "internet connection, then ask again." % type(exc).__name__)
+    try:
+        err = json.loads(detail).get("error") or {}
+        code, message = str(err.get("code") or ""), str(err.get("message") or "")
+    except (ValueError, AttributeError):
+        code, message = "", " ".join(detail.split())[:150]
+    sys.stderr.write("model failure explained: HTTP %d code %s %s\n" % (status, code, message))
+    if code == "1113" or "balance" in message.lower() or "recharge" in message.lower():
+        return ("I can't think right now: the z.ai account is out of credit (code 1113, "
+                "\"%s\"). Top it up at z.ai, then ask again." % message)
+    if status == 401 or code in ("1000", "1001", "1002"):
+        return "The model provider rejected the API key (HTTP %d %s). Check JARVIS_API_KEY in /etc/jarvis.env." % (status, code)
+    if status == 429:
+        return ("The model provider is overloaded or rate-limiting me (HTTP 429%s). "
+                "Give it a minute and ask again." % (", code " + code if code else ""))
+    return "The model provider failed (HTTP %d%s: %s). Ask again shortly." % (
+        status, ", code " + code if code else "", message or "no detail")
+
+
 def timing(message: str) -> None:
     """One timing line for the service log (kept by jarvis/brain.py)."""
     try:
@@ -765,6 +806,10 @@ class Brain:
                 emit("reply", text="", cancelled=True)
                 return
             answer = str(reply or "")
+            if answer.strip() == _UPSTREAM_FAILED:
+                # Upstream's catch-all hides why every model call failed. Ask
+                # the provider once and say what it actually said.
+                answer = _explain_model_failure(self.cfg) or answer
             notes = list(self.pending_lessons)
             self.pending_lessons = []
             if reviewer is not None:
