@@ -164,22 +164,44 @@ class ServerVoice(
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (clean.isEmpty()) return emptyList()
-            val sentences = Regex("(?<=[.!?])\\s+").split(clean).filter { it.isNotBlank() }
-                .flatMap { s -> if (s.length <= 200) listOf(s) else Regex("(?<=,)\\s+").split(s) }
+            val pending = ArrayDeque(Regex("(?<=[.!?])\\s+").split(clean).filter { it.isNotBlank() })
             val out = mutableListOf<String>()
             val current = StringBuilder()
             var limit = FIRST
-            for (sentence in sentences) {
-                if (current.isNotEmpty() && current.length + sentence.length + 1 > limit) {
-                    out.add(current.toString())
-                    limit = minOf(MAX, maxOf(MIN, (current.length * GROWTH).toInt()))
-                    current.clear()
+            while (pending.isNotEmpty()) {
+                var sentence = pending.removeFirst()
+                val room = if (current.isEmpty()) limit else limit - current.length - 1
+                if (sentence.length > room) {
+                    if (current.isNotEmpty()) {
+                        // Finish this piece; the sentence starts the next one.
+                        pending.addFirst(sentence)
+                        out.add(current.toString())
+                        limit = minOf(MAX, maxOf(MIN, (current.length * GROWTH).toInt()))
+                        current.clear()
+                        continue
+                    }
+                    // A sentence longer than a whole piece: cut it where a
+                    // speaker would pause (comma, semicolon, colon, dash), or
+                    // between words, so no piece outgrows the one before.
+                    val (head, tail) = cut(sentence, limit)
+                    sentence = head
+                    if (tail.isNotEmpty()) pending.addFirst(tail)
                 }
                 if (current.isNotEmpty()) current.append(' ')
                 current.append(sentence)
             }
             if (current.isNotEmpty()) out.add(current.toString())
             return out
+        }
+
+        private fun cut(sentence: String, limit: Int): Pair<String, String> {
+            val window = sentence.substring(0, minOf(limit, sentence.length))
+            val pause = Regex("[,;:\u2014\u2013]\\s|\\s-\\s").findAll(window).lastOrNull()
+            val at = when {
+                pause != null && pause.range.first >= limit / 3 -> pause.range.first + 1
+                else -> window.lastIndexOf(' ').takeIf { it >= limit / 3 } ?: limit
+            }
+            return sentence.substring(0, at).trim() to sentence.substring(at).trim()
         }
     }
 }

@@ -126,6 +126,21 @@ class AttachAndVoiceTest {
     }
 
     @Test
+    fun aLongSentenceAfterAShortOneIsCutNotKeptWhole() {
+        // The case from the VPS log: a 38-character opener, then one 184-character sentence.
+        val text = "Here is a little fact about Salt Lake. " +
+            "The Great Salt Lake is the largest saltwater lake in the Western Hemisphere, a remnant of " +
+            "the prehistoric Lake Bonneville, and its salinity varies widely between the north and south arms. " +
+            "It is shrinking."
+        val pieces = ServerVoice.pieces(text)
+        for (i in 1 until pieces.size) {
+            assertTrue("piece $i (${pieces[i].length}) after ${pieces[i - 1].length}: $pieces",
+                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
+        }
+        assertEquals(text.replace(Regex("\\s+"), " ").trim(), pieces.joinToString(" "))
+    }
+
+    @Test
     fun longRepliesAreSpokenInShortPieces() {
         val text = "First sentence here. " + "This is a much longer sentence that goes on for a while. ".repeat(12) +
             "See https://example.com/page for more."
@@ -137,7 +152,7 @@ class AttachAndVoiceTest {
         // Each piece only a little longer than the last, so the slow VPS has it ready in time.
         for (i in 1 until pieces.size) {
             assertTrue("piece $i: ${pieces[i].length} after ${pieces[i - 1].length}",
-                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 60)
+                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 1)
         }
         assertTrue(pieces.none { it.contains("http") })
     }
