@@ -53,6 +53,11 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var input: EditText
     private lateinit var talk: Button
+    // Two tabs: the chat, and the Work tab (time log as a week).
+    private lateinit var chatPane: LinearLayout
+    private lateinit var workTab: WorkTab
+    private lateinit var chatTab: Button
+    private lateinit var workTabButton: Button
     // Covers everything while the phone is locked: the chat must not be read
     // or used from the lock screen.
     private lateinit var lockCover: View
@@ -106,6 +111,8 @@ class MainActivity : Activity() {
         if (::lockCover.isInitialized) {
             lockCover.visibility = if (isLocked()) View.VISIBLE else View.GONE
         }
+        // Punches told to Jarvis in the chat show up when the Work tab is back on screen.
+        if (::workTab.isInitialized && workTab.view.visibility == View.VISIBLE && server().isNotBlank()) workTab.load()
     }
 
     /** If the app crashed last time, show what happened (once) before anything else. */
@@ -196,13 +203,25 @@ class MainActivity : Activity() {
         bar.addView(smallButton("Settings") { showSettings(firstRun = false) })
         root.addView(bar)
 
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(12), 0, dp(12), dp(6))
+        }
+        chatTab = smallButton("Chat") { showTab(work = false) }
+        workTabButton = smallButton("Work") { showTab(work = true) }
+        tabs.addView(chatTab, LinearLayout.LayoutParams(0, dp(40), 1f))
+        tabs.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        tabs.addView(workTabButton, LinearLayout.LayoutParams(0, dp(40), 1f))
+        root.addView(tabs)
+        chatPane = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         scroll = ScrollView(this).apply { isFillViewport = true }
         log = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         scroll.addView(log)
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        chatPane.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         chips = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -213,7 +232,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
             addView(chips)
         }
-        root.addView(chipsScroll)
+        chatPane.addView(chipsScroll)
 
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -254,7 +273,7 @@ class MainActivity : Activity() {
         row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
         row.addView(send, LinearLayout.LayoutParams(dp(80), dp(48)))
-        root.addView(row)
+        chatPane.addView(row)
 
         talk = Button(this).apply {
             isAllCaps = false
@@ -266,7 +285,14 @@ class MainActivity : Activity() {
         talk.text = "Tap to talk"
         val talkParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64))
         talkParams.setMargins(dp(12), dp(4), dp(12), dp(14))
-        root.addView(talk, talkParams)
+        chatPane.addView(talk, talkParams)
+
+        workTab = WorkTab(this, { client() }, WorkTab.Colors(bg, panel, accent, textColor, dim, Color.parseColor("#2A3346")))
+        val content = FrameLayout(this)
+        content.addView(chatPane, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        content.addView(workTab.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        root.addView(content, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        showTab(work = false)
         lockCover = TextView(this).apply {
             text = "Unlock to use Jarvis"
             setTextColor(dim)
@@ -303,6 +329,14 @@ class MainActivity : Activity() {
         params.setMargins(if (mine) dp(48) else 0, dp(6), if (mine) 0 else dp(48), dp(6))
         log.addView(view, params)
         scrollDown()
+    }
+
+    private fun showTab(work: Boolean) {
+        chatPane.visibility = if (work) View.GONE else View.VISIBLE
+        workTab.view.visibility = if (work) View.VISIBLE else View.GONE
+        chatTab.background = if (work) rounded(bg, 18, Color.parseColor("#2A3346")) else rounded(accent, 18)
+        workTabButton.background = if (work) rounded(accent, 18) else rounded(bg, 18, Color.parseColor("#2A3346"))
+        if (work && server().isNotBlank()) workTab.load()
     }
 
     /** Jarvis's reply, with its Markdown drawn: tables, bold, lists. */

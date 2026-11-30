@@ -77,6 +77,15 @@ class JarvisClient(private val baseUrl: String, private val token: String) {
     /** Start a fresh conversation, for the server and for the brain. */
     fun newChat(): String = request("POST", "/chats", JSONObject()).optString("id", "")
 
+    /** One work week of the time log (any day in it, or "today"). */
+    fun timelog(week: String = "today"): JSONObject = request("GET", "/timelog?week=" + Uri.encode(week), null, readTimeoutMs = 20_000)
+
+    /** Save or change one day; returns that day's week. */
+    fun saveDay(day: JSONObject): JSONObject = request("POST", "/timelog", day, readTimeoutMs = 20_000)
+
+    /** Remove one day; returns that day's week. */
+    fun deleteDay(date: String): JSONObject = request("DELETE", "/timelog/" + Uri.encode(date), null, readTimeoutMs = 20_000)
+
     /** Server version and setup, to check the address and token work. */
     fun health(): JSONObject = request("GET", "/health", null, readTimeoutMs = 15_000)
 
