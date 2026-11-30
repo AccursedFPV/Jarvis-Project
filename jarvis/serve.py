@@ -925,7 +925,8 @@ class Chats:
 
     def _write(self, data: dict) -> None:
         path = self._file(str(data["id"]))
-        temp = path.with_suffix(".tmp")
+        # A unique temp file: two writers must never rename each other's half-written one.
+        temp = path.with_name(".%s.%s.tmp" % (path.stem, secrets.token_hex(4)))
         temp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
         temp.replace(path)
 
@@ -969,10 +970,59 @@ class Chats:
             item.pop("_at", None)
         return items[:60]
 
+    @staticmethod
+    def _started(chat_id: str) -> float:
+        """When a chat began, from its id (20261128-230225-ab12, server local time)."""
+        try:
+            return time.mktime(time.strptime(chat_id[:15], "%Y%m%d-%H%M%S"))
+        except (ValueError, OverflowError):
+            return 0.0
+
+    def history(self, before: str = "", limit: int = 60) -> dict:
+        """Every message from every chat as one timeline, oldest first, one page
+        at a time: the ``limit`` messages just before ``before`` (``chat:index``),
+        or the newest ones. The phone app shows this as one continuous scroll."""
+        chats = []
+        for path in self.root.glob("*.json"):
+            data = self._read(path.stem)
+            if data and data.get("messages"):
+                chats.append(data)
+        chats.sort(key=lambda d: (self._started(str(d["id"])), str(d["id"])))
+        flat = []
+        for data in chats:
+            started = self._started(str(data["id"]))
+            for index, msg in enumerate(data["messages"]):
+                if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+                    continue
+                flat.append((str(data["id"]), index, started, msg))
+        end = len(flat)
+        if before:
+            chat_id, _, idx = before.rpartition(":")
+            for pos, (cid, index, _s, _m) in enumerate(flat):
+                if cid == chat_id and str(index) == idx:
+                    end = pos
+                    break
+        limit = max(1, min(int(limit or 60), 200))
+        start = max(0, end - limit)
+        page = []
+        for cid, index, started, msg in flat[start:end]:
+            page.append({
+                "role": msg.get("role"),
+                "text": str(msg.get("text") or ""),
+                "files": [f.get("name") for f in (msg.get("files") or []) if isinstance(f, dict)],
+                "at": float(msg.get("at") or started or 0),
+                "chat": cid,
+                "chat_started": started,
+                "first_in_chat": index == 0,
+            })
+        cursor = "%s:%d" % (flat[start][0], flat[start][1]) if start < end else ""
+        return {"messages": page, "more": start > 0, "cursor": cursor, "total": len(flat)}
+
     def append(self, data: dict, message: dict) -> dict:
         text = str(message.get("text") or "").strip()
         if not text and not message.get("files"):
             return data
+        message.setdefault("at", time.time())
         data.setdefault("messages", []).append(message)
         if len(data["messages"]) == 1 and message.get("role") == "user":
             data["title"] = text[:48] or "Chat"
@@ -1266,6 +1316,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(401, {"error": "unauthorised"})
                 return
             self._json(200, {"chats": self.server.chats.listing()})
+            return
+        if parts.path == "/history":
+            if not self._authorised(query):
+                self._json(401, {"error": "unauthorised"})
+                return
+            try:
+                limit = int((query.get("limit") or ["60"])[0])
+            except ValueError:
+                limit = 60
+            self._json(200, self.server.chats.history((query.get("before") or [""])[0], limit))
             return
         if parts.path.startswith("/chats/"):
             if not self._authorised(query):
