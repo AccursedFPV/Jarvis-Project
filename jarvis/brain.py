@@ -58,6 +58,7 @@ class UpstreamBrain:
         self._tools = 0
         self._search = ""
         self._location = ""
+        self._models: List[str] = []
 
     # ------------------------------------------------------------------ describe
 
@@ -70,6 +71,8 @@ class UpstreamBrain:
             "thinking": "vendor default",
             "search": self._search or "upstream (not started yet)",
             "location": self._location or "(not started yet)",
+            # The main model, then the ones tried when it is busy or out of credit.
+            "models": self._models or "(not started yet)",
             # Tools from brain/jarvis_tools_mcp.py: run_command, read_file, ...
             "tools": self._tools,
         }
@@ -157,6 +160,7 @@ class UpstreamBrain:
                 self._endpoint = str(event.get("endpoint") or "")
                 self._search = str(event.get("search") or "")
                 self._location = str(event.get("location") or "")
+                self._models = [str(m) for m in (event.get("models") or [])]
                 try:
                     self._tools = int(event.get("tools") or 0)
                 except (TypeError, ValueError):

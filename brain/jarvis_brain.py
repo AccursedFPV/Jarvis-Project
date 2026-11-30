@@ -36,7 +36,7 @@ import sys
 import threading
 import traceback
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 # The protocol owns stdout. Upstream prints progress to stdout, so keep a handle
 # to the real stream and send everything else to stderr.
@@ -305,6 +305,37 @@ def timing(message: str) -> None:
         pass
 
 
+# Models tried, in order, when a call to the main model comes back empty
+# (z.ai's free models answer "overloaded" often). Free first, cheap paid last.
+_MODEL_CHAIN: List[str] = []
+
+
+def _set_model_chain(cfg: Any) -> List[str]:
+    primary = str(cfg.llm_chat_model)
+    extra = _setting("JARVIS_BRAIN_FALLBACKS", default="glm-4.5-flash,glm-4.7-flashx")
+    chain = [primary] + [m.strip() for m in extra.split(",") if m.strip() and m.strip() != primary]
+    _MODEL_CHAIN[:] = chain
+    _MODEL_CHAIN_FOR.clear()
+    _MODEL_CHAIN_FOR.update({primary, str(getattr(cfg, "fast_model", "") or primary)})
+    return chain
+
+
+_MODEL_CHAIN_FOR: set = set()
+
+
+def _fallbacks_for(args: tuple, kwargs: dict) -> List[str]:
+    asked = kwargs.get("chat_model") or (args[0] if args else "")
+    if asked not in _MODEL_CHAIN_FOR:
+        return []
+    return [m for m in _MODEL_CHAIN if m != asked]
+
+
+def _with_model(args: tuple, kwargs: dict, name: str) -> Any:
+    if "chat_model" in kwargs:
+        return args, dict(kwargs, chat_model=name)
+    return (name,) + tuple(args[1:]), kwargs
+
+
 def _install_timing() -> None:
     """Time every model call and tool run so a slow turn can be explained.
 
@@ -344,6 +375,15 @@ def _install_timing() -> None:
             try:
                 result = original(self, *args, **kwargs)
                 ok = "ok" if result else "EMPTY"
+                if not result and method != "embed":
+                    # Busy or out of credit: try the next model in the chain.
+                    for name in _fallbacks_for(args, kwargs):
+                        retry_args, retry_kwargs = _with_model(args, kwargs, name)
+                        result = original(self, *retry_args, **retry_kwargs)
+                        if result:
+                            ok = "ok via %s" % name
+                            break
+                        ok = "EMPTY"
                 return result
             except Exception as exc:
                 ok = "ERR %s" % type(exc).__name__
@@ -712,6 +752,7 @@ class Brain:
         except Exception as exc:
             sys.stderr.write("token budgets not raised: %s: %s\n" % (type(exc).__name__, exc))
         try:
+            self.models = _set_model_chain(self.cfg)
             _install_timing()
         except Exception as exc:
             sys.stderr.write("timing not installed: %s: %s\n" % (type(exc).__name__, exc))
@@ -745,6 +786,7 @@ class Brain:
             tools=self.tools,
             search=self.search,
             location=self.location,
+            models=getattr(self, "models", []),
         )
         return True
 
