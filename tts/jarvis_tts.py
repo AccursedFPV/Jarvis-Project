@@ -4,7 +4,8 @@
 Runs in its own virtualenv (kokoro-onnx, onnxruntime, soundfile), one JSON
 object per line:
 
-    in   {"text": "...", "voice": "bm_george", "speed": 1.0, "out": "/tmp/x.wav"}
+    in   {"text": "...", "voice": "bm_george", "speed": 1.0, "out": "/tmp/x.wav",
+          "format": "wav" or "opus"}
     out  {"ok": true, "seconds": 3.2}      or      {"ok": false, "error": "..."}
 
 The first line written is {"ready": true, "voices": [...]} once the model is
@@ -61,7 +62,12 @@ def main() -> int:
             lang = "en-gb" if voice.startswith("b") else "en-us"
             audio, rate = kokoro.create(text or ".", voice=voice, speed=speed, lang=lang)
             audio = trim(audio, rate)
-            soundfile.write(str(req["out"]), audio, rate, subtype="PCM_16")
+            if req.get("format") == "opus":
+                # ~10x smaller than WAV: the phone reaches this server over a
+                # long mobile path, and WAV arrived barely faster than it plays.
+                soundfile.write(str(req["out"]), audio, rate, format="OGG", subtype="OPUS")
+            else:
+                soundfile.write(str(req["out"]), audio, rate, subtype="PCM_16")
             emit({"ok": True, "seconds": round(len(audio) / rate, 2)})
         except Exception as exc:
             emit({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})

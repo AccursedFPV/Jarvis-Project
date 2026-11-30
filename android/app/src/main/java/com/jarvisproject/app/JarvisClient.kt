@@ -43,8 +43,8 @@ class JarvisClient(private val baseUrl: String, private val token: String) {
         }
     }
 
-    /** The reply read out by the server's voice, as WAV bytes. */
-    fun speak(text: String, voice: String): ByteArray {
+    /** The reply read out by the server's voice: WAV, or Ogg Opus (~10x smaller) with format "opus". */
+    fun speak(text: String, voice: String, format: String = "wav"): ByteArray {
         val conn = URL("$baseUrl/speak").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -53,7 +53,9 @@ class JarvisClient(private val baseUrl: String, private val token: String) {
             conn.doOutput = true
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Content-Type", "application/json")
-            conn.outputStream.use { it.write(JSONObject().put("text", text).put("voice", voice).toString().toByteArray(Charsets.UTF_8)) }
+            conn.outputStream.use {
+                it.write(JSONObject().put("text", text).put("voice", voice).put("format", format).toString().toByteArray(Charsets.UTF_8))
+            }
             val code = conn.responseCode
             if (code !in 200..299) {
                 val reason = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""

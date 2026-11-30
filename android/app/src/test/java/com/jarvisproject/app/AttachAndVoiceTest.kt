@@ -34,6 +34,7 @@ class AttachAndVoiceTest {
     private lateinit var http: MockWebServer
     private val hits = Collections.synchronizedList(mutableListOf<String>())
     private val bodies = Collections.synchronizedMap(mutableMapOf<String, ByteArray>())
+    private val speakFormats = Collections.synchronizedList(mutableListOf<String>())
 
     @Before
     fun start() {
@@ -44,11 +45,17 @@ class AttachAndVoiceTest {
                 val path = url.encodedPath
                 hits.add(path + (url.encodedQuery?.let { "?$it" } ?: ""))
                 bodies[path] = request.body.readByteArray()
+                if (path == "/speak") speakFormats.add(org.json.JSONObject(String(bodies[path]!!)).optString("format"))
                 return when (path) {
                     "/health" -> json("""{"ok":true,"version":"t","voices":["bm_george","bm_fable"]}""")
                     "/upload" -> json("""{"name":"20261128-notes.txt","kind":"file","bytes":5}""")
                     "/chat" -> json("""{"reply":"Read it. All good.","chat":"c1"}""")
-                    "/speak" -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(ByteArray(64)))
+                    // Opus the test JVM cannot decode, so the app must fall back to WAV.
+                    "/speak" -> if (speakFormats.last() == "opus")
+                        MockResponse().setHeader("Content-Type", "audio/ogg").setBody(Buffer().write("OggS".toByteArray() + ByteArray(60)))
+                    else
+                        MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(
+                            javaClass.classLoader!!.getResourceAsStream("george.wav")!!.readBytes()))
                     else -> json("{}")
                 }
             }
@@ -123,6 +130,9 @@ class AttachAndVoiceTest {
         val spoken = JSONObject(String(bodies["/speak"]!!))
         assertEquals("bm_george", spoken.getString("voice"))
         assertEquals("Read it. All good.", spoken.getString("text"))
+        // Asks for compressed audio first; when it cannot be decoded, the same piece comes as WAV.
+        waitFor("the WAV retry") { speakFormats.size >= 2 }
+        assertEquals(listOf("opus", "wav"), speakFormats.take(2))
     }
 
     @Test

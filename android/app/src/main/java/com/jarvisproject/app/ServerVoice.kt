@@ -4,6 +4,11 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaDataSource
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
@@ -22,6 +27,11 @@ class ServerVoice(
     private val client: () -> JarvisClient,
 ) {
     @Volatile private var generation = 0
+    // Ask for compressed audio (Ogg Opus, ~10x smaller than WAV): over the
+    // long mobile path to the VPS, WAV arrived barely faster than it plays,
+    // which was the pause between sentences. If this phone cannot decode it,
+    // fall back to WAV for good.
+    @Volatile private var useOpus = true
     @Volatile private var track: AudioTrack? = null
 
     fun stop() {
@@ -46,7 +56,7 @@ class ServerVoice(
             for ((i, piece) in pieces.withIndex()) {
                 if (gen != generation) break
                 try {
-                    ready.put(wav(client().speak(piece, voice)))
+                    ready.put(fetch(piece, voice))
                 } catch (e: Exception) {
                     if (i == 0) onFail(e.message ?: e.javaClass.simpleName)
                     break
@@ -59,6 +69,17 @@ class ServerVoice(
 
     internal class Pcm(val rate: Int, val channels: Int, val data: ByteArray)
 
+    private fun fetch(piece: String, voice: String): Pcm {
+        if (useOpus) {
+            val bytes = client().speak(piece, voice, "opus")
+            val pcm = if (isOgg(bytes)) runCatching { decodeOgg(bytes) }.getOrNull() else null
+            if (pcm != null && pcm.data.isNotEmpty()) return pcm
+            useOpus = false  // the server or this phone cannot do Opus: WAV from now on
+            if (!isOgg(bytes) && bytes.size > 44) return wav(bytes)
+        }
+        return wav(client().speak(piece, voice, "wav"))
+    }
+
     private fun play(ready: LinkedBlockingQueue<Any>, gen: Int) {
         var out: AudioTrack? = null
         var frames = 0L
@@ -67,6 +88,16 @@ class ServerVoice(
                 val next = ready.poll(90, TimeUnit.SECONDS) ?: break
                 if (next === END || gen != generation) break
                 val pcm = next as Pcm
+                if (pcm.data.isEmpty()) continue
+                if (out != null && (pcm.rate != out.sampleRate || pcm.channels != out.channelCount)) {
+                    // A different format (Opus fell back to WAV): finish, then reopen at the new rate.
+                    val until = System.currentTimeMillis() + 5_000
+                    while (gen == generation && out.playbackHeadPosition < frames && System.currentTimeMillis() < until) Thread.sleep(20)
+                    runCatching { out.release() }
+                    if (track === out) track = null
+                    out = null
+                    frames = 0L
+                }
                 if (out == null) {
                     out = openTrack(pcm.rate, pcm.channels) ?: break
                     if (gen != generation) break
@@ -130,6 +161,76 @@ class ServerVoice(
         private const val MIN = 60
         private const val MAX = 360
         private const val GROWTH = 2.0
+
+        internal fun isOgg(bytes: ByteArray) =
+            bytes.size > 4 && bytes[0] == 'O'.code.toByte() && bytes[1] == 'g'.code.toByte() &&
+                bytes[2] == 'g'.code.toByte() && bytes[3] == 'S'.code.toByte()
+
+        /** Decode Ogg Opus to 16-bit PCM with the phone's own decoder. */
+        internal fun decodeOgg(bytes: ByteArray): Pcm {
+            val extractor = MediaExtractor()
+            extractor.setDataSource(object : MediaDataSource() {
+                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                    if (position >= bytes.size) return -1
+                    val n = minOf(size.toLong(), bytes.size - position).toInt()
+                    System.arraycopy(bytes, position.toInt(), buffer, offset, n)
+                    return n
+                }
+                override fun getSize(): Long = bytes.size.toLong()
+                override fun close() {}
+            })
+            var codec: MediaCodec? = null
+            try {
+                val track = (0 until extractor.trackCount).first {
+                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                }
+                extractor.selectTrack(track)
+                val format = extractor.getTrackFormat(track)
+                var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+                codec = decoder
+                decoder.configure(format, null, null, 0)
+                decoder.start()
+                val out = ByteArrayOutputStream()
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                val until = System.currentTimeMillis() + 20_000
+                while (System.currentTimeMillis() < until) {
+                    if (!inputDone) {
+                        val i = decoder.dequeueInputBuffer(10_000)
+                        if (i >= 0) {
+                            val n = extractor.readSampleData(decoder.getInputBuffer(i)!!, 0)
+                            if (n < 0) {
+                                decoder.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                decoder.queueInputBuffer(i, 0, n, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val o = decoder.dequeueOutputBuffer(info, 10_000)
+                    if (o >= 0) {
+                        val buf = decoder.getOutputBuffer(o)!!
+                        val chunk = ByteArray(info.size)
+                        buf.position(info.offset)
+                        buf.get(chunk)
+                        out.write(chunk)
+                        decoder.releaseOutputBuffer(o, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                    } else if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        rate = decoder.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        channels = decoder.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                }
+                return Pcm(rate, channels, out.toByteArray())
+            } finally {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+                extractor.release()
+            }
+        }
 
         /** The 16-bit PCM inside a WAV file (what the server's /speak returns). */
         internal fun wav(bytes: ByteArray): Pcm {

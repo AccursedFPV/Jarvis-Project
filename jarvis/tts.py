@@ -94,8 +94,9 @@ class Speaker:
                 pass
         self._proc = None
 
-    def speak(self, text: str, voice: str = "") -> bytes:
-        """WAV bytes for ``text``. Raises RuntimeError with a short reason."""
+    def speak(self, text: str, voice: str = "", fmt: str = "wav") -> bytes:
+        """Audio for ``text``: WAV, or Ogg Opus with ``fmt="opus"`` (~10x smaller).
+        Raises RuntimeError with a short reason."""
         text = " ".join(str(text or "").split())[:4000]
         if not text:
             raise RuntimeError("nothing to say")
@@ -104,11 +105,12 @@ class Speaker:
             waited = time.monotonic() - started
             if not self._start():
                 raise RuntimeError(self.error)
-            fd, out = tempfile.mkstemp(suffix=".wav", prefix="jarvis-tts-")
+            fd, out = tempfile.mkstemp(suffix=".ogg" if fmt == "opus" else ".wav", prefix="jarvis-tts-")
             os.close(fd)
             try:
                 assert self._proc is not None and self._proc.stdin is not None
-                request = {"text": text, "voice": voice or self.voice, "out": out}
+                request = {"text": text, "voice": voice or self.voice, "out": out,
+                           "format": "opus" if fmt == "opus" else "wav"}
                 try:
                     self._proc.stdin.write(json.dumps(request) + "\n")
                     self._proc.stdin.flush()
@@ -123,8 +125,9 @@ class Speaker:
                 audio = Path(out).read_bytes()
                 # One line per piece in the service log, to see how much faster
                 # than real time this machine voices (gaps mean it is not).
-                sys.stderr.write("[  timing  ] speak %d chars: %.1fs of audio in %.1fs (waited %.1fs)\n" % (
-                    len(text), float(answer.get("seconds") or 0), time.monotonic() - started - waited, waited))
+                sys.stderr.write("[  timing  ] speak %d chars: %.1fs of audio in %.1fs (waited %.1fs) %s %d KB\n" % (
+                    len(text), float(answer.get("seconds") or 0), time.monotonic() - started - waited, waited,
+                    fmt, len(audio) // 1024))
                 return audio
             finally:
                 try:

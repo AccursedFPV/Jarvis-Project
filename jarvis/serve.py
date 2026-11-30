@@ -1398,13 +1398,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             text = str(payload.get("text") or "") if isinstance(payload, dict) else ""
             voice = str(payload.get("voice") or "") if isinstance(payload, dict) else ""
+            fmt = "opus" if isinstance(payload, dict) and payload.get("format") == "opus" else "wav"
             try:
-                audio = self.server.speaker.speak(text, voice)
+                audio = self.server.speaker.speak(text, voice, fmt)
             except RuntimeError as exc:
                 self._json(503, {"error": str(exc)})
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Type", "audio/ogg" if fmt == "opus" else "audio/wav")
             self.send_header("Content-Length", str(len(audio)))
             self.end_headers()
             self.wfile.write(audio)
