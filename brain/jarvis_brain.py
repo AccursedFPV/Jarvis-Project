@@ -501,6 +501,16 @@ def _lessons_block(query: str) -> str:
     )
 
 
+# The phone app draws Markdown, and replies are also read aloud (tables are
+# skipped by the voice), so a table is fine when the content is tabular.
+_FORMAT_NOTE = (
+    "Replies are shown in a chat app that renders Markdown: tables, bold, bullet lists. "
+    "When the user asks for a table, or the answer is naturally tabular (timesheets, "
+    "schedules, comparisons, prices), use a Markdown table with a header row and a "
+    "|---| separator line. Otherwise keep to plain sentences."
+)
+
+
 def _install_lessons() -> None:
     """Add learned lessons to the context line upstream puts in every prompt."""
     from jarvis.reply import engine as reply_engine
@@ -512,7 +522,8 @@ def _install_lessons() -> None:
     def with_lessons(cfg: Any) -> str:
         base = original(cfg)
         block = _lessons_block(_CURRENT_QUERY["text"])
-        return (base + "\n\n" + block) if (base and block) else (base or block)
+        parts = [p for p in (base, _FORMAT_NOTE, block) if p]
+        return "\n\n".join(parts)
 
     with_lessons._lessons = True  # type: ignore[attr-defined]
     reply_engine._live_time_location_string = with_lessons
@@ -719,7 +730,9 @@ class Brain:
             # while the reply is being written, so it costs almost no time.
             corrected: Dict[str, Any] = {}
             reviewer: Optional[threading.Thread] = None
-            if self.last_exchange and _CORRECTION.search(text):
+            # Corrections are short. A long message is usually pasted material
+            # (a timesheet, an email) whose "never" or "don't" is not about Jarvis.
+            if self.last_exchange and len(text) <= 400 and _CORRECTION.search(text):
                 exchange = "Previous exchange:\nUser: %s\nJarvis: %s\n\nUser's newest message: %s" % (
                     self.last_exchange[0][:1500], self.last_exchange[1][:1500], text[:1500])
                 reviewer = threading.Thread(

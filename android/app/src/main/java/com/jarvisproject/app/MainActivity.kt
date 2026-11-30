@@ -284,6 +284,7 @@ class MainActivity : Activity() {
     }
 
     private fun bubble(text: String, mine: Boolean) {
+        if (!mine) { replyBubble(text); return }
         val view = TextView(this).apply {
             this.text = text
             setTextColor(textColor)
@@ -301,6 +302,24 @@ class MainActivity : Activity() {
         params.gravity = if (mine) Gravity.END else Gravity.START
         params.setMargins(if (mine) dp(48) else 0, dp(6), if (mine) 0 else dp(48), dp(6))
         log.addView(view, params)
+        scrollDown()
+    }
+
+    /** Jarvis's reply, with its Markdown drawn: tables, bold, lists. */
+    private fun replyBubble(text: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(panel, 18, Color.parseColor("#232B3B"))
+        }
+        for (part in Markdown.views(this, text, textColor, Color.parseColor("#8CC4FF"),
+                Color.parseColor("#33415A"), resources.displayMetrics.density)) {
+            box.addView(part)
+        }
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        params.gravity = Gravity.START
+        params.setMargins(0, dp(6), dp(24), dp(6))
+        log.addView(box, params)
         scrollDown()
     }
 
@@ -584,7 +603,7 @@ class MainActivity : Activity() {
     private fun speak(text: String) {
         val saved = prefs.getString("voice", null)
         if (saved != null && saved.startsWith(SERVER_PREFIX) && serverVoices().isNotEmpty()) {
-            serverVoice.speak(text, saved.removePrefix(SERVER_PREFIX)) { why ->
+            serverVoice.speak(Markdown.spoken(text), saved.removePrefix(SERVER_PREFIX)) { why ->
                 ui.post {
                     addMeta("Server voice unavailable ($why), using the phone's.")
                     phoneSpeak(text)
@@ -597,12 +616,9 @@ class MainActivity : Activity() {
 
     private fun phoneSpeak(text: String) {
         if (!ttsReady) return
-        // Links and markdown read badly out loud.
-        val spoken = text.replace(Regex("https?://\\S+"), "")
-            .replace(Regex("[*_#`>]"), "")
-            .replace("Learned:", ". Learned:")
-        tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
+        tts?.speak(Markdown.spoken(text), TextToSpeech.QUEUE_FLUSH, null, "jarvis-reply")
     }
+
 
     // -------------------------------------------------------------- attachments
 
