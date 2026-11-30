@@ -11,9 +11,9 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Plays a reply in the server's voice (Kokoro on the VPS) as one continuous
- * stream. The text is cut into pieces that grow in size: the first is a single
- * short sentence so speech starts fast, and each next one is at most about
- * twice the last, so the server (faster than real time) always has it ready
+ * stream. The text is cut into pieces that grow slowly in size: the first is
+ * short so speech starts fast, and each next one is only a little longer than
+ * the last, so the server (about 1.2x real time on the VPS) has it ready
  * before the one playing ends. All pieces go into one AudioTrack, so there is
  * no gap where one file stops and the next starts.
  */
@@ -123,6 +123,14 @@ class ServerVoice(
     companion object {
         private val END = Any()
 
+        // The VPS voices at only ~1.2x real time (measured on the phone's
+        // server), so the next piece is ready in time only if it is at most
+        // about that much longer than the one playing.
+        private const val FIRST = 110
+        private const val MIN = 90
+        private const val MAX = 320
+        private const val GROWTH = 1.15
+
         /** The 16-bit PCM inside a WAV file (what the server's /speak returns). */
         internal fun wav(bytes: ByteArray): Pcm {
             val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -146,9 +154,9 @@ class ServerVoice(
         }
 
         /**
-         * Sentences grouped into pieces that grow: the first is one sentence
-         * (at most ~140 characters), each next one at most about twice the
-         * previous, up to 400. Long sentences are split at commas.
+         * Sentences grouped into pieces that grow slowly: the first at most ~110
+         * characters, each next one at most ~1.15x the previous (at least 90),
+         * up to 320. Long sentences are split at commas.
          */
         fun pieces(text: String): List<String> {
             val clean = text.replace(Regex("https?://\\S+"), "")
@@ -160,11 +168,11 @@ class ServerVoice(
                 .flatMap { s -> if (s.length <= 200) listOf(s) else Regex("(?<=,)\\s+").split(s) }
             val out = mutableListOf<String>()
             val current = StringBuilder()
-            var limit = 140
+            var limit = FIRST
             for (sentence in sentences) {
                 if (current.isNotEmpty() && current.length + sentence.length + 1 > limit) {
                     out.add(current.toString())
-                    limit = minOf(400, maxOf(120, current.length * 2))
+                    limit = minOf(MAX, maxOf(MIN, (current.length * GROWTH).toInt()))
                     current.clear()
                 }
                 if (current.isNotEmpty()) current.append(' ')

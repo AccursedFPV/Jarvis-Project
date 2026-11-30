@@ -130,14 +130,14 @@ class AttachAndVoiceTest {
         val text = "First sentence here. " + "This is a much longer sentence that goes on for a while. ".repeat(12) +
             "See https://example.com/page for more."
         val pieces = ServerVoice.pieces(text)
-        assertTrue("first piece is short so speech starts fast", pieces.first().length <= 140)
+        assertTrue("first piece is short so speech starts fast", pieces.first().length <= 110)
         assertTrue(pieces.first().startsWith("First sentence here."))
         assertTrue(pieces.size > 2)
         assertTrue(pieces.all { it.length <= 400 })
-        // Each piece at most about twice the last, so the next is ready in time.
+        // Each piece only a little longer than the last, so the slow VPS has it ready in time.
         for (i in 1 until pieces.size) {
             assertTrue("piece $i: ${pieces[i].length} after ${pieces[i - 1].length}",
-                pieces[i].length <= maxOf(120, pieces[i - 1].length * 2) + 60)
+                pieces[i].length <= maxOf(90, (pieces[i - 1].length * 1.15).toInt()) + 60)
         }
         assertTrue(pieces.none { it.contains("http") })
     }
