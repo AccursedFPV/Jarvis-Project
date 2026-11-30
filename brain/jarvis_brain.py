@@ -507,7 +507,11 @@ _FORMAT_NOTE = (
     "Replies are shown in a chat app that renders Markdown: tables, bold, bullet lists. "
     "When the user asks for a table, or the answer is naturally tabular (timesheets, "
     "schedules, comparisons, prices), use a Markdown table with a header row and a "
-    "|---| separator line. Otherwise keep to plain sentences."
+    "|---| separator line. Otherwise keep to plain sentences.\n"
+    "The user's work time log (clock in, lunch out, lunch in, clock out, paid holidays) is "
+    "kept on the server by the self__timelog_record and self__timelog_show tools. Record every "
+    "punch the user reports with them and show the table they return; never work out the hours "
+    "yourself or rebuild the log from memory."
 )
 
 

@@ -1,0 +1,297 @@
+"""Work time log: punches stored on the server, hours worked out by code.
+
+The model only records what the user says (clock in, lunch out, lunch in,
+clock out, paid holiday) and shows the table this module builds, so the
+arithmetic never depends on the model. Rules (defaults, changeable):
+
+- a work day is 8 hours worked; lunch is unpaid
+- never clock out before 5:15 PM
+- a paid holiday counts as 8 hours
+- pay periods are 14 days long, counted from a Monday anchor
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+FIELDS = ("clock_in", "lunch_out", "lunch_in", "clock_out")
+DEFAULTS = {
+    "daily_hours": 8.0,
+    "earliest_clock_out": "17:15",
+    "default_lunch_minutes": 30,
+    "pay_period_start": "2026-11-09",
+    "pay_period_days": 14,
+}
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+def local_today(home: Optional[Path] = None) -> date:
+    """Today where the user is: JARVIS_TIMEZONE, else the saved home location's zone."""
+    zone = os.environ.get("JARVIS_TIMEZONE", "").strip()
+    if not zone and home is not None:
+        try:
+            saved = json.loads((home / "upstream" / "location.json").read_text(encoding="utf-8"))
+            zone = str((saved.get("info") or {}).get("timezone") or "")
+        except (OSError, ValueError, AttributeError):
+            zone = ""
+    if zone:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return datetime.now(ZoneInfo(zone)).date()
+        except Exception:
+            pass
+    return datetime.now().date()
+
+
+def parse_day(text: str, today: date) -> date:
+    t = str(text or "").strip().lower().rstrip(".")
+    if t in ("", "today", "now"):
+        return today
+    if t == "yesterday":
+        return today - timedelta(days=1)
+    if t == "tomorrow":
+        return today + timedelta(days=1)
+    m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", t)
+    if m:
+        return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", t)
+    if m:
+        year = int(m.group(3)) if m.group(3) else today.year
+        return date(year + 2000 if year < 100 else year, int(m.group(1)), int(m.group(2)))
+    # "monday", "last monday", "monday nov 23", "nov 23", "november 23"
+    words = re.sub(r"[,]", " ", t).split()
+    month_day = None
+    for i, w in enumerate(words):
+        if w[:3] in MONTHS and i + 1 < len(words) and re.fullmatch(r"\d{1,2}(st|nd|rd|th)?", words[i + 1]):
+            month_day = (MONTHS.index(w[:3]) + 1, int(re.sub(r"\D", "", words[i + 1])))
+    if month_day:
+        return date(today.year, month_day[0], month_day[1])
+    for w in words:
+        if w in WEEKDAYS:
+            # That weekday in the current Monday-to-Sunday week, or the previous
+            # week if "last" is said.
+            monday = today - timedelta(days=today.weekday())
+            day = monday + timedelta(days=WEEKDAYS.index(w))
+            if "last" in words:
+                day -= timedelta(days=7)
+            return day
+    raise ValueError("I could not read the date %r; use 2026-11-24, 11/24, Nov 24, a weekday or today" % text)
+
+
+def parse_time(text: str) -> int:
+    """Minutes after midnight. '8:50 AM', '8:50am', '17:21', '5:21 pm', '5 pm'."""
+    t = str(text).strip().lower().replace(".", "")
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm|a|p)?", t)
+    if not m:
+        raise ValueError("I could not read the time %r" % text)
+    hour, minute, half = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    if hour > 23 or minute > 59:
+        raise ValueError("I could not read the time %r" % text)
+    if half:
+        hour = hour % 12 + (12 if half.startswith("p") else 0)
+    elif hour < 7:
+        hour += 12  # "5:21" on a timesheet is the afternoon
+    return hour * 60 + minute
+
+
+def fmt_time(minutes: Optional[int]) -> str:
+    if minutes is None:
+        return "-"
+    hour, minute = divmod(int(minutes) % (24 * 60), 60)
+    return "%d:%02d %s" % (hour % 12 or 12, minute, "AM" if hour < 12 else "PM")
+
+
+def fmt_hours(minutes: int) -> str:
+    h, m = divmod(int(round(minutes)), 60)
+    if m == 0:
+        return "%dh" % h
+    return "%dh %02dm" % (h, m) if h else "%dm" % m
+
+
+class TimeLog:
+    def __init__(self, path: Path, today: Optional[date] = None) -> None:
+        self.path = Path(path)
+        self._today = today
+        self.days: Dict[str, Dict[str, Any]] = {}
+        self.settings: Dict[str, Any] = dict(DEFAULTS)
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.days = dict(data.get("days") or {})
+            self.settings.update(data.get("settings") or {})
+        except (OSError, ValueError):
+            pass
+
+    def today(self) -> date:
+        return self._today or local_today(self.path.parent)
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"days": self.days, "settings": self.settings}, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(self.path)
+
+    # ------------------------------------------------------------------ write
+
+    def record(self, day: str, holiday: Optional[bool] = None, note: Optional[str] = None, **times: Optional[str]) -> date:
+        d = parse_day(day, self.today())
+        entry = dict(self.days.get(d.isoformat()) or {})
+        for field in FIELDS:
+            value = times.get(field)
+            if value is None or str(value).strip() == "":
+                continue
+            if str(value).strip().lower() in ("-", "none", "clear"):
+                entry.pop(field, None)
+            else:
+                entry[field] = parse_time(str(value))
+        if holiday is not None:
+            if holiday:
+                entry = {"holiday": True}
+            else:
+                entry.pop("holiday", None)
+        if note is not None:
+            entry["note"] = str(note)[:120]
+        self.days[d.isoformat()] = entry
+        self._save()
+        return d
+
+    def delete(self, day: str) -> date:
+        d = parse_day(day, self.today())
+        self.days.pop(d.isoformat(), None)
+        self._save()
+        return d
+
+    def configure(self, **values: Any) -> None:
+        for key, value in values.items():
+            if value is None or key not in DEFAULTS:
+                continue
+            if key == "pay_period_start":
+                value = parse_day(str(value), self.today()).isoformat()
+            elif key == "earliest_clock_out":
+                value = fmt_24(parse_time(str(value)))
+            elif key in ("daily_hours",):
+                value = float(value)
+            else:
+                value = int(value)
+            self.settings[key] = value
+        self._save()
+
+    # ------------------------------------------------------------------- read
+
+    def worked(self, entry: Dict[str, Any]) -> Tuple[int, bool]:
+        """(minutes worked, finished?) for one day."""
+        if entry.get("holiday"):
+            return int(float(self.settings["daily_hours"]) * 60), True
+        cin, lout, lin, cout = (entry.get(f) for f in FIELDS)
+        if cin is None:
+            return 0, False
+        if cout is not None:
+            lunch = (lin - lout) if (lout is not None and lin is not None) else 0
+            return max(0, cout - cin - lunch), True
+        if lout is not None:
+            return max(0, lout - cin), False
+        return 0, False
+
+    def suggested_out(self, entry: Dict[str, Any]) -> Optional[int]:
+        """When to clock out today for exactly the daily hours, never before the earliest time."""
+        if entry.get("holiday") or entry.get("clock_out") is not None or entry.get("clock_in") is None:
+            return None
+        target = int(float(self.settings["daily_hours"]) * 60)
+        earliest = parse_time(self.settings["earliest_clock_out"])
+        cin, lout, lin = entry.get("clock_in"), entry.get("lunch_out"), entry.get("lunch_in")
+        lunch_default = int(self.settings["default_lunch_minutes"])
+        if lout is None:
+            out = cin + target + lunch_default
+        else:
+            morning = lout - cin
+            back = lin if lin is not None else lout + lunch_default
+            out = back + (target - morning)
+        return max(out, earliest)
+
+    def period_bounds(self, d: date) -> Tuple[date, date]:
+        anchor = date.fromisoformat(self.settings["pay_period_start"])
+        length = int(self.settings["pay_period_days"])
+        start = anchor + timedelta(days=((d - anchor).days // length) * length)
+        return start, start + timedelta(days=length - 1)
+
+    def _row(self, d: date) -> Tuple[str, int]:
+        entry = self.days.get(d.isoformat()) or {}
+        label = d.strftime("%a %b ") + str(d.day)
+        if entry.get("holiday"):
+            minutes, _ = self.worked(entry)
+            return "| %s | Paid holiday | - | - | - | %s |" % (label, fmt_hours(minutes)), minutes
+        minutes, done = self.worked(entry)
+        if not entry:
+            worked = "-"
+        elif done:
+            worked = fmt_hours(minutes)
+        else:
+            out = self.suggested_out(entry)
+            worked = "%s so far" % fmt_hours(minutes) + (", out at %s" % fmt_time(out) if out else "")
+        clock_out = fmt_time(entry.get("clock_out"))
+        if entry.get("clock_out") is None and self.suggested_out(entry) is not None:
+            clock_out = "(%s)" % fmt_time(self.suggested_out(entry))
+        cells = [label, fmt_time(entry.get("clock_in")), fmt_time(entry.get("lunch_out")),
+                 fmt_time(entry.get("lunch_in")), clock_out, worked]
+        return "| " + " | ".join(cells) + " |", minutes
+
+    def table(self, day: str = "today", scope: str = "week") -> str:
+        today = self.today()
+        d = parse_day(day, today)
+        p_start, p_end = self.period_bounds(d)
+        if scope == "period":
+            first, last = p_start, p_end
+        else:
+            first = d - timedelta(days=d.weekday())
+            last = first + timedelta(days=6)
+        lines = ["| Day | Clock in | Lunch out | Lunch in | Clock out | Worked |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        total = 0
+        warnings: List[str] = []
+        target = int(float(self.settings["daily_hours"]) * 60)
+        earliest = parse_time(self.settings["earliest_clock_out"])
+        cur = first
+        while cur <= last:
+            weekend = cur.weekday() >= 5
+            if not weekend or cur.isoformat() in self.days:
+                row, minutes = self._row(cur)
+                lines.append(row)
+                total += minutes
+                entry = self.days.get(cur.isoformat()) or {}
+                if entry.get("clock_out") is not None and not entry.get("holiday"):
+                    if minutes != target:
+                        diff = minutes - target
+                        warnings.append("%s is %s %s 8 hours" % (cur.strftime("%a %b ") + str(cur.day),
+                                        fmt_hours(abs(diff)), "over" if diff > 0 else "short of"))
+                    if entry["clock_out"] < earliest:
+                        warnings.append("%s clocked out before %s" % (cur.strftime("%a %b ") + str(cur.day), fmt_time(earliest)))
+            cur += timedelta(days=1)
+        period_total = sum(self.worked(e)[0] for k, e in self.days.items()
+                           if p_start <= date.fromisoformat(k) <= p_end)
+        def label(x: date) -> str:
+            return x.strftime("%b ") + str(x.day)
+
+        def workweek_end(x: date) -> date:
+            # Shown as the last Friday: a period ending on a Sunday reads Nov 23 to Dec 4.
+            return x - timedelta(days=max(0, x.weekday() - 4))
+
+        end_shown = workweek_end(last) if scope == "period" else first + timedelta(days=4)
+        title = ("Pay period %s to %s" if scope == "period" else "Week of %s to %s") % (label(first), label(end_shown))
+        out = ["**%s**" % title, "", *lines, "",
+               "**%s total:** %s" % ("Period" if scope == "period" else "Week", fmt_hours(total))]
+        if scope != "period":
+            out.append("**Pay period %s to %s so far:** %s" % (
+                label(p_start), label(workweek_end(p_end)), fmt_hours(period_total)))
+        for w in warnings:
+            out.append("Note: " + w + ".")
+        return "\n".join(out)
+
+
+def fmt_24(minutes: int) -> str:
+    return "%02d:%02d" % divmod(minutes, 60)

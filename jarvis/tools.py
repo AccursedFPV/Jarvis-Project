@@ -239,6 +239,49 @@ TOOLS: List[Dict[str, Any]] = [
         ["query"],
     ),
     _tool(
+        "timelog_record",
+        "Save the user's work punches for one day in their time log (stored on the server). Use it "
+        "whenever the user reports a clock-in, lunch out, lunch in, clock-out or a paid holiday, then "
+        "show the table it returns. Only pass the fields the user gave; the rest are kept. The hours "
+        "are worked out by the tool: never do the arithmetic yourself.",
+        {
+            "date": {"type": "string", "description": "today, yesterday, a weekday (monday = this week's), last monday, 11/24, Nov 24 or 2026-11-24"},
+            "clock_in": {"type": "string", "description": "e.g. 8:50 AM"},
+            "lunch_out": {"type": "string", "description": "e.g. 1:00 PM"},
+            "lunch_in": {"type": "string", "description": "e.g. 1:30 PM"},
+            "clock_out": {"type": "string", "description": "e.g. 5:15 PM; '-' clears it"},
+            "holiday": {"type": "boolean", "description": "true for a paid holiday (counts as 8 hours)"},
+            "note": {"type": "string", "description": "optional short note"},
+        },
+        ["date"],
+    ),
+    _tool(
+        "timelog_show",
+        "Show the user's time log as a table with hours worked, totals and, for today, when to clock "
+        "out for exactly 8 hours (never before 5:15 PM). Show the returned table to the user as is.",
+        {
+            "date": {"type": "string", "description": "any day in the week or pay period to show; default today"},
+            "scope": {"type": "string", "enum": ["week", "period"], "description": "week (default) or the whole pay period"},
+        },
+    ),
+    _tool(
+        "timelog_delete",
+        "Remove one day from the user's time log.",
+        {"date": {"type": "string", "description": "the day to remove"}},
+        ["date"],
+    ),
+    _tool(
+        "timelog_settings",
+        "Change the time log rules: hours per day, earliest clock-out, default lunch minutes, or the "
+        "first day of a known pay period (pay periods are 14 days).",
+        {
+            "daily_hours": {"type": "number"},
+            "earliest_clock_out": {"type": "string", "description": "e.g. 5:15 PM"},
+            "default_lunch_minutes": {"type": "integer"},
+            "pay_period_start": {"type": "string", "description": "first day of any pay period, e.g. 2026-11-23"},
+        },
+    ),
+    _tool(
         "list_lessons",
         "List every lesson you have learned, newest last. Use when the user asks what you have learned.",
         {},
@@ -1119,6 +1162,47 @@ class Toolbox:
         if not hits:
             return "No lesson yet matches %r." % query
         return "Lessons that may help:\n" + "\n".join("- " + hit for hit in hits)
+
+    # ----------------------------------------------------------------- time log
+
+    def _timelog(self) -> Any:
+        from .config import state_dir
+        from .timelog import TimeLog
+
+        return TimeLog(state_dir() / "timelog.json")
+
+    def timelog_record(self, date: str = "today", clock_in: Any = None, lunch_out: Any = None,
+                       lunch_in: Any = None, clock_out: Any = None, holiday: Any = None,
+                       note: Any = None, **_: Any) -> str:
+        log = self._timelog()
+        try:
+            day = log.record(date, holiday=holiday, note=note, clock_in=clock_in,
+                             lunch_out=lunch_out, lunch_in=lunch_in, clock_out=clock_out)
+        except ValueError as exc:
+            return "ERROR: %s" % exc
+        return "Saved %s.\n\n%s" % (day.strftime("%A %b ") + str(day.day), log.table(day.isoformat()))
+
+    def timelog_show(self, date: str = "today", scope: str = "week", **_: Any) -> str:
+        try:
+            return self._timelog().table(date or "today", "period" if scope == "period" else "week")
+        except ValueError as exc:
+            return "ERROR: %s" % exc
+
+    def timelog_delete(self, date: str = "", **_: Any) -> str:
+        try:
+            day = self._timelog().delete(date)
+        except ValueError as exc:
+            return "ERROR: %s" % exc
+        return "Removed %s from the time log." % (day.strftime("%A %b ") + str(day.day))
+
+    def timelog_settings(self, **values: Any) -> str:
+        log = self._timelog()
+        try:
+            log.configure(**{k: v for k, v in values.items() if k in ("daily_hours", "earliest_clock_out",
+                                                                       "default_lunch_minutes", "pay_period_start")})
+        except ValueError as exc:
+            return "ERROR: %s" % exc
+        return "Time log rules: %s" % json.dumps(log.settings)
 
     def list_lessons(self, **_: Any) -> str:
         if self.learnings is None:
