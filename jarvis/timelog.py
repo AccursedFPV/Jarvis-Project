@@ -76,6 +76,7 @@ def parse_day(text: str, today: date) -> date:
     if month_day:
         return date(today.year, month_day[0], month_day[1])
     for w in words:
+        w = next((full for full in WEEKDAYS if len(w) >= 3 and full.startswith(w.rstrip(":"))), w)
         if w in WEEKDAYS:
             # That weekday in the current Monday-to-Sunday week, or the previous
             # week if "last" is said.
@@ -208,6 +209,24 @@ class TimeLog:
             self.days.pop(d.isoformat(), None)
             self._save()
             return d
+
+    def import_text(self, text: str) -> List[Tuple[date, Dict[str, Any]]]:
+        """Save every day found in ``text`` in one go (one lock, one save)."""
+        with self._locked():
+            parsed = parse_days_text(text, self.today())
+            for day, fields in parsed:
+                entry = dict(self.days.get(day.isoformat()) or {})
+                if fields.get("holiday"):
+                    entry = {"holiday": True}
+                else:
+                    entry.pop("holiday", None)
+                    for f in FIELDS:
+                        if fields.get(f):
+                            entry[f] = parse_time(fields[f])
+                self.days[day.isoformat()] = entry
+            if parsed:
+                self._save()
+            return parsed
 
     def configure(self, **values: Any) -> None:
         with self._locked():
@@ -343,6 +362,64 @@ class TimeLog:
             for w in warnings:
                 out.append("Note: " + w + ".")
         return "\n".join(out)
+
+
+_T = r"(\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.?m\.?|p\.?m\.?)?)"
+_DATE = re.compile(
+    r"(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)",
+    re.IGNORECASE,
+)
+_WEEKDAY = re.compile(r"\b(?:last\s+)?(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b", re.IGNORECASE)
+
+
+def parse_days_text(text: str, today: date) -> List[Tuple[date, Dict[str, Any]]]:
+    """Read several days of punches from free text, one day per line, e.g.
+    'Tue Nov 10: in 8:50 AM, lunch 1:05-1:35 PM, out 5:16 PM' or
+    'Thu Nov 26 paid holiday'. Returns (day, fields) for each line with a date."""
+    out: List[Tuple[date, Dict[str, Any]]] = []
+    for raw in re.split(r"[\n;]+", text):
+        line = raw.strip()
+        if not line:
+            continue
+        found = _DATE.search(line)
+        if found:
+            token = found.group(1)
+        else:
+            wd = _WEEKDAY.search(line)
+            if not wd:
+                continue
+            token = wd.group(0)
+        try:
+            day = parse_day(token, today)
+        except ValueError:
+            continue
+        rest = line[found.end():] if found else line
+        low = rest.lower()
+        fields: Dict[str, Any] = {}
+        if "holiday" in low or "pto" in low.split():
+            fields["holiday"] = True
+            out.append((day, fields))
+            continue
+        m = re.search(r"\b(?:clock(?:ed)?\s*in|in)\b\s*(?:at\s*)?" + _T, low)
+        if m:
+            fields["clock_in"] = m.group(1)
+        m = re.search(r"lunch\s*(?:out\s*)?(?:from\s*)?" + _T + r"\s*(?:-|–|to)\s*(?:back\s*|in\s*)?" + _T, low)
+        if m:
+            fields["lunch_out"], fields["lunch_in"] = m.group(1), m.group(2)
+        else:
+            m = re.search(r"lunch\s*out\s*(?:at\s*)?" + _T, low)
+            if m:
+                fields["lunch_out"] = m.group(1)
+            m = re.search(r"(?:lunch\s*in|back(?:\s*from\s*lunch)?)\s*(?:at\s*)?" + _T, low)
+            if m:
+                fields["lunch_in"] = m.group(1)
+        m = re.search(r"(?<!lunch )\b(?:clock(?:ed)?\s*out|out)\b\s*(?:at\s*)?" + _T, low)
+        if m:
+            fields["clock_out"] = m.group(1)
+        if fields:
+            out.append((day, fields))
+    return out
 
 
 def week_data(log: "TimeLog", day: str = "today") -> Dict[str, Any]:

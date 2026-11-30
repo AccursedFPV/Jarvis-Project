@@ -116,6 +116,9 @@ def _seed_config(path: Path, base_url: str, api_key: str, model: str) -> None:
             # 300s. A z.ai latency spike once held a turn 30s there. Past this
             # limit the router falls back to choosing tools by keyword.
             "llm_tools_timeout_sec": float(_setting("JARVIS_BRAIN_TOOLS_TIMEOUT", default="12") or 12),
+            # Tool calls one reply may make (upstream: 8). Ten days of punches,
+            # or a search plus a few file reads, did not fit.
+            "agentic_max_turns": int(_setting("JARVIS_BRAIN_MAX_TURNS", default="16") or 16),
         }
     )
     brave = _setting("BRAVE_SEARCH_API_KEY", "JARVIS_BRAVE_SEARCH_API_KEY")
@@ -511,7 +514,11 @@ _FORMAT_NOTE = (
     "The user's work time log (clock in, lunch out, lunch in, clock out, paid holidays) is "
     "kept on the server by the self__timelog_record and self__timelog_show tools. Record every "
     "punch the user reports with them and show the table they return; never work out the hours "
-    "yourself or rebuild the log from memory."
+    "yourself or rebuild the log from memory. When the user gives more than one day at once, "
+    "use self__timelog_import with their text, in one call.\n"
+    "You can see photos: when the user attaches one with the app's + button, a vision model "
+    "describes it and that description arrives with their message. If asked whether you can "
+    "view images, say yes and suggest attaching one."
 )
 
 

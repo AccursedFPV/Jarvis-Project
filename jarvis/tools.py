@@ -256,6 +256,15 @@ TOOLS: List[Dict[str, Any]] = [
         ["date"],
     ),
     _tool(
+        "timelog_import",
+        "Save several days of work punches at once from the user's own text, one day per line, "
+        "e.g. 'Tue Nov 10: in 8:50 AM, lunch 1:05-1:35 PM, out 5:16 PM' or 'Thu Nov 26 paid "
+        "holiday'. Use this (one call) whenever the user gives more than one day; pass their text "
+        "exactly as written. Returns what was saved and the totals.",
+        {"text": {"type": "string", "description": "the user's text, unchanged"}},
+        ["text"],
+    ),
+    _tool(
         "timelog_show",
         "Show the user's time log as a table with hours worked, totals and, for today, when to clock "
         "out for exactly 8 hours (never before 5:15 PM). Show the returned table to the user as is.",
@@ -1181,6 +1190,25 @@ class Toolbox:
         except ValueError as exc:
             return "ERROR: %s" % exc
         return "Saved %s.\n\n%s" % (day.strftime("%A %b ") + str(day.day), log.table(day.isoformat()))
+
+    def timelog_import(self, text: str = "", **_: Any) -> str:
+        from .timelog import fmt_hours
+
+        log = self._timelog()
+        try:
+            saved = log.import_text(str(text or ""))
+        except ValueError as exc:
+            return "ERROR: %s" % exc
+        if not saved:
+            return ("ERROR: no days found. Each line needs a date (Nov 10, 11/10, Tue) and times "
+                    "like 'in 8:50 AM, lunch 1:05-1:35 PM, out 5:16 PM' or 'paid holiday'.")
+        lines = []
+        for day, _fields in saved:
+            minutes, done = log.worked(log.days[day.isoformat()])
+            lines.append("- %s: %s" % (day.strftime("%a %b ") + str(day.day),
+                                       fmt_hours(minutes) if done else "partial (no clock-out yet)"))
+        last = saved[-1][0]
+        return "Saved %d day(s):\n%s\n\n%s" % (len(saved), "\n".join(lines), log.table(last.isoformat(), "period"))
 
     def timelog_show(self, date: str = "today", scope: str = "week", **_: Any) -> str:
         try:
