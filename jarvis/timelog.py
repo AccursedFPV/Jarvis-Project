@@ -232,8 +232,8 @@ class TimeLog:
         elif done:
             worked = fmt_hours(minutes)
         else:
-            out = self.suggested_out(entry)
-            worked = "%s so far" % fmt_hours(minutes) + (", out at %s" % fmt_time(out) if out else "")
+            # The suggested clock-out is in its own column and the line under the table.
+            worked = "%s so far" % fmt_hours(minutes) if minutes else "in progress"
         clock_out = fmt_time(entry.get("clock_out"))
         if entry.get("clock_out") is None and self.suggested_out(entry) is not None:
             clock_out = "(%s)" % fmt_time(self.suggested_out(entry))
@@ -288,6 +288,13 @@ class TimeLog:
         if scope != "period":
             out.append("**Pay period %s to %s so far:** %s" % (
                 label(p_start), label(workweek_end(p_end)), fmt_hours(period_total)))
+        today_entry = self.days.get(today.isoformat()) or {}
+        leave = self.suggested_out(today_entry)
+        if leave is not None and first <= today <= last:
+            lunch = "" if today_entry.get("lunch_in") is not None else (
+                " (assuming a %d-minute lunch)" % int(self.settings["default_lunch_minutes"]))
+            out.append("**Today: clock out at %s** for exactly %s%s." % (
+                fmt_time(leave), fmt_hours(int(float(self.settings["daily_hours"]) * 60)), lunch))
         for w in warnings:
             out.append("Note: " + w + ".")
         return "\n".join(out)
