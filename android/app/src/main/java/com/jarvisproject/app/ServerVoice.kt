@@ -2,29 +2,37 @@ package com.jarvisproject.app
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.MediaPlayer
-import java.io.File
-import java.util.concurrent.CountDownLatch
+import android.media.AudioFormat
+import android.media.AudioTrack
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * Plays a reply in the server's voice (Kokoro on the VPS). The text is split
- * into short pieces: the first plays as soon as it is ready while the next
- * ones are made, so speech starts in a couple of seconds even for long replies.
+ * Plays a reply in the server's voice (Kokoro on the VPS) as one continuous
+ * stream. The text is cut into pieces that grow in size: the first is a single
+ * short sentence so speech starts fast, and each next one is at most about
+ * twice the last, so the server (faster than real time) always has it ready
+ * before the one playing ends. All pieces go into one AudioTrack, so there is
+ * no gap where one file stops and the next starts.
  */
 class ServerVoice(
-    private val context: Context,
+    @Suppress("unused") private val context: Context,
     private val client: () -> JarvisClient,
 ) {
     @Volatile private var generation = 0
-    @Volatile private var player: MediaPlayer? = null
+    @Volatile private var track: AudioTrack? = null
 
     fun stop() {
         generation++
-        runCatching { player?.stop() }
-        runCatching { player?.release() }
-        player = null
+        val t = track
+        track = null
+        if (t != null) {
+            runCatching { t.pause() }
+            runCatching { t.flush() }
+            runCatching { t.release() }
+        }
     }
 
     /** Speak [text] with server voice [voice]. [onFail] runs (once) if the first piece cannot be made. */
@@ -33,14 +41,12 @@ class ServerVoice(
         val gen = generation
         val pieces = pieces(text)
         if (pieces.isEmpty()) return
-        val ready = LinkedBlockingQueue<Any>()   // File per piece, then END
+        val ready = LinkedBlockingQueue<Any>()   // Pcm per piece, then END
         Thread {
             for ((i, piece) in pieces.withIndex()) {
                 if (gen != generation) break
-                val file = File(context.cacheDir, "voice-$gen-$i.wav")
                 try {
-                    file.writeBytes(client().speak(piece, voice))
-                    ready.put(file)
+                    ready.put(wav(client().speak(piece, voice)))
                 } catch (e: Exception) {
                     if (i == 0) onFail(e.message ?: e.javaClass.simpleName)
                     break
@@ -48,50 +54,102 @@ class ServerVoice(
             }
             ready.put(END)
         }.start()
-        Thread {
+        Thread { play(ready, gen) }.start()
+    }
+
+    internal class Pcm(val rate: Int, val channels: Int, val data: ByteArray)
+
+    private fun play(ready: LinkedBlockingQueue<Any>, gen: Int) {
+        var out: AudioTrack? = null
+        var frames = 0L
+        try {
             while (gen == generation) {
                 val next = ready.poll(90, TimeUnit.SECONDS) ?: break
                 if (next === END || gen != generation) break
-                val file = next as File
-                play(file, gen)
-                file.delete()
+                val pcm = next as Pcm
+                if (out == null) {
+                    out = openTrack(pcm.rate, pcm.channels) ?: break
+                    if (gen != generation) break
+                    track = out
+                    out.play()
+                }
+                var offset = 0
+                while (offset < pcm.data.size && gen == generation) {
+                    val n = out.write(pcm.data, offset, minOf(8192, pcm.data.size - offset))
+                    if (n <= 0) break
+                    offset += n
+                }
+                frames += pcm.data.size / (2 * pcm.channels)
             }
-        }.start()
+            // Let the last of it play out before letting go of the track.
+            val t = out
+            if (t != null && gen == generation) {
+                val until = System.currentTimeMillis() + 5_000
+                while (gen == generation && t.playbackHeadPosition < frames && System.currentTimeMillis() < until) {
+                    Thread.sleep(50)
+                }
+            }
+        } catch (e: Exception) {
+            // Speech is best effort; the reply is on screen either way.
+        } finally {
+            val t = out
+            if (t != null && track === t) track = null
+            if (t != null) runCatching { t.release() }
+        }
     }
 
-    private fun play(file: File, gen: Int) {
-        val done = CountDownLatch(1)
-        val mp = MediaPlayer()
-        try {
-            mp.setAudioAttributes(
+    private fun openTrack(rate: Int, channels: Int): AudioTrack? = runCatching {
+        val mask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
+        AudioTrack.Builder()
+            .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANT)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mp.setDataSource(file.absolutePath)
-            mp.setOnCompletionListener { done.countDown() }
-            mp.setOnErrorListener { _, _, _ -> done.countDown(); true }
-            mp.prepare()
-            if (gen != generation) return
-            player = mp
-            mp.start()
-            // Wait for the piece to finish, waking early if stopped.
-            while (!done.await(200, TimeUnit.MILLISECONDS)) {
-                if (gen != generation) break
-            }
-        } catch (e: Exception) {
-            // A bad piece is skipped; the rest still play.
-        } finally {
-            if (player === mp) player = null
-            runCatching { mp.release() }
-        }
-    }
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(mask)
+                    .build()
+            )
+            .setBufferSizeInBytes(maxOf(min, rate * 2 * channels / 2))  // ~0.5 s
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+    }.getOrNull()
 
     companion object {
         private val END = Any()
 
-        /** Sentences grouped into pieces; the first is kept short so speech starts sooner. */
+        /** The 16-bit PCM inside a WAV file (what the server's /speak returns). */
+        internal fun wav(bytes: ByteArray): Pcm {
+            val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            var rate = 24_000
+            var channels = 1
+            var pos = 12  // after "RIFF....WAVE"
+            while (pos + 8 <= bytes.size) {
+                val id = String(bytes, pos, 4, Charsets.US_ASCII)
+                val size = b.getInt(pos + 4)
+                val body = pos + 8
+                if (id == "fmt ") {
+                    channels = b.getShort(body + 2).toInt()
+                    rate = b.getInt(body + 4)
+                } else if (id == "data") {
+                    val end = minOf(bytes.size, body + maxOf(0, size))
+                    return Pcm(rate, channels, bytes.copyOfRange(body, end))
+                }
+                pos = body + size + (size and 1)
+            }
+            return Pcm(rate, channels, ByteArray(0))
+        }
+
+        /**
+         * Sentences grouped into pieces that grow: the first is one sentence
+         * (at most ~140 characters), each next one at most about twice the
+         * previous, up to 400. Long sentences are split at commas.
+         */
         fun pieces(text: String): List<String> {
             val clean = text.replace(Regex("https?://\\S+"), "")
                 .replace(Regex("[*_#`>|]"), "")
@@ -99,12 +157,14 @@ class ServerVoice(
                 .trim()
             if (clean.isEmpty()) return emptyList()
             val sentences = Regex("(?<=[.!?])\\s+").split(clean).filter { it.isNotBlank() }
+                .flatMap { s -> if (s.length <= 200) listOf(s) else Regex("(?<=,)\\s+").split(s) }
             val out = mutableListOf<String>()
             val current = StringBuilder()
+            var limit = 140
             for (sentence in sentences) {
-                val limit = if (out.isEmpty()) 140 else 320
                 if (current.isNotEmpty() && current.length + sentence.length + 1 > limit) {
                     out.add(current.toString())
+                    limit = minOf(400, maxOf(120, current.length * 2))
                     current.clear()
                 }
                 if (current.isNotEmpty()) current.append(' ')

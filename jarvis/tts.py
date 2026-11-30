@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
+import time
 import tempfile
 import threading
 from pathlib import Path
@@ -97,7 +99,9 @@ class Speaker:
         text = " ".join(str(text or "").split())[:4000]
         if not text:
             raise RuntimeError("nothing to say")
+        started = time.monotonic()
         with self._lock:
+            waited = time.monotonic() - started
             if not self._start():
                 raise RuntimeError(self.error)
             fd, out = tempfile.mkstemp(suffix=".wav", prefix="jarvis-tts-")
@@ -116,7 +120,12 @@ class Speaker:
                     if self._proc is not None and self._proc.poll() is not None:
                         self._stop()
                     raise RuntimeError(str(answer.get("error") or "speech failed"))
-                return Path(out).read_bytes()
+                audio = Path(out).read_bytes()
+                # One line per piece in the service log, to see how much faster
+                # than real time this machine voices (gaps mean it is not).
+                sys.stderr.write("[  timing  ] speak %d chars: %.1fs of audio in %.1fs (waited %.1fs)\n" % (
+                    len(text), float(answer.get("seconds") or 0), time.monotonic() - started - waited, waited))
+                return audio
             finally:
                 try:
                     os.unlink(out)
