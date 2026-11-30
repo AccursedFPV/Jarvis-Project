@@ -338,8 +338,10 @@ class TimeLog:
                 " (assuming a %d-minute lunch)" % int(self.settings["default_lunch_minutes"]))
             out.append("**Today: clock out at %s** for exactly %s%s." % (
                 fmt_time(leave), fmt_hours(int(float(self.settings["daily_hours"]) * 60)), lunch))
-        for w in warnings:
-            out.append("Note: " + w + ".")
+        # Rule notes only for the current pay period: finished ones are paid.
+        if self.period_bounds(today) == (p_start, p_end):
+            for w in warnings:
+                out.append("Note: " + w + ".")
         return "\n".join(out)
 
 
@@ -401,7 +403,8 @@ def week_data(log: "TimeLog", day: str = "today") -> Dict[str, Any]:
         "period_total": fmt_hours(period_total),
         "daily_hours": fmt_hours(target),
         "earliest_clock_out": fmt_time(earliest),
-        "notes": notes,
+        # Rule notes only for the current pay period: finished ones are paid.
+        "notes": notes if log.period_bounds(today) == (p_start, p_end) else [],
     }
 
 
